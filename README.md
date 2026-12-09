@@ -14,6 +14,8 @@
 
 <p align="center"><strong>English</strong> · <a href="README.ru.md">Русский</a></p>
 
+[Official project page](https://stanleyll0yd.github.io/en/apps/copiva/)
+
 You copy a link, then a terminal command, then something else. A minute later, you need that first link. It's gone from the clipboard, but one of those 40 open tabs probably has it. Somewhere.
 
 Copiva is the clipboard history app we're building for Mac. The idea is simple: hit a shortcut, type a few words, find what you copied, and paste it. The picker should open right next to where you're typing.
