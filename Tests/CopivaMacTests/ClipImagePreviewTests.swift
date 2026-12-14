@@ -8,7 +8,7 @@ final class ClipImagePreviewTests: XCTestCase {
     private func imageData(width: Int, height: Int, format: NSBitmapImageRep.FileType) throws -> Data {
         let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil,
             pixelsWide: width, pixelsHigh: height, bitsPerSample: 8, samplesPerPixel: 4,
-            hasAlpha: true, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+            hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
         bitmap.setColor(.red, atX: 0, y: 0)
         return try XCTUnwrap(bitmap.representation(using: format, properties: [:]))
     }
