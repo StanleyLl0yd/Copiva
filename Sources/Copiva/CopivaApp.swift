@@ -76,7 +76,7 @@ private struct HistoryMenu: View {
                 Text(error).font(.caption).foregroundStyle(.red)
             }
             HStack {
-                Button(session.isRecording ? "Pause recording" : "Record copied text") {
+                Button(session.isRecording ? "Pause recording" : "Record clipboard copies") {
                     if session.isRecording {
                         session.setRecording(false)
                     } else if session.hasConsented {
@@ -94,7 +94,7 @@ private struct HistoryMenu: View {
                 }
                 .accessibilityLabel("History settings")
             }
-            TextField("Search copied text", text: $session.query)
+            TextField("Search copies", text: $session.query)
                 .textFieldStyle(.roundedBorder)
                 .onChange(of: session.query) { session.search() }
                 .disabled(!session.isReady)
@@ -112,7 +112,7 @@ private struct HistoryMenu: View {
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             Button {
-                                session.copy(clip)
+                                Task { await session.copy(clip) }
                             } label: {
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(verbatim: String(clip.text.prefix(300)))
@@ -123,7 +123,8 @@ private struct HistoryMenu: View {
                                 .padding(8).contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .help("Copy this item to the clipboard")
+                            .disabled(!session.isReady || session.isBusy)
+                            .help("Copy this item with its supported original formats")
                             .contextMenu {
                                 Button(clip.isPinned ? "Unpin (history limits apply)" : "Pin") {
                                     Task { await session.togglePin(clip) }
@@ -185,11 +186,11 @@ private struct HistoryMenu: View {
             Button("Quit Copiva", action: onQuit)
         }
         .padding(16).frame(width: 380)
-        .alert("Save copied text on this Mac?", isPresented: $askingConsent) {
+        .alert("Save clipboard copies on this Mac?", isPresented: $askingConsent) {
             Button("Enable recording") { session.setRecording(true, consent: true) }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("New text copies will be stored locally, without encryption. Copiva skips recognized confidential markers, but cannot identify every password or secret. macOS may also ask to allow clipboard access. You can pause recording, exclude apps, or clear history in settings.")
+            Text("Supported text, RTF, HTML, images and local file references (not file contents) will be stored on this Mac without encryption. Copiva skips recognized confidential markers, but cannot identify every password or secret. macOS may also ask to allow clipboard access. You can pause recording, exclude apps, or clear ordinary history in settings.")
         }
         .alert("Clear ordinary history?", isPresented: $askingClear) {
             Button("Clear history", role: .destructive) {

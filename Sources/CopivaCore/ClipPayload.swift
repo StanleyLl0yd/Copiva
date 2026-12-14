@@ -8,6 +8,15 @@ public enum ClipKind: Int, Equatable, Sendable {
 
 public enum ClipFormat: String, Codable, Equatable, Hashable, Sendable {
     case plainText, rtf, html, png, tiff, fileURL
+
+    public var maximumBytes: Int {
+        switch self {
+        case .plainText: HistoryStore.maximumTextBytes
+        case .rtf, .html: 1024 * 1024
+        case .fileURL: 16 * 1024
+        case .png, .tiff: ClipPayload.maximumBytes
+        }
+    }
 }
 
 public struct ClipRepresentation: Codable, Equatable, Sendable {
@@ -51,14 +60,9 @@ public struct ClipPayload: Equatable, Sendable {
                 guard size > 0, size <= Self.maximumBytes else {
                     throw HistoryError.invalidPayload
                 }
-                let maximum: Int
-                switch representation.format {
-                case .plainText: maximum = HistoryStore.maximumTextBytes
-                case .rtf, .html: maximum = 1024 * 1024
-                case .fileURL: maximum = 16 * 1024
-                case .png, .tiff: maximum = Self.maximumBytes
+                guard size <= representation.format.maximumBytes else {
+                    throw HistoryError.invalidPayload
                 }
-                guard size <= maximum else { throw HistoryError.invalidPayload }
                 total += size
                 guard total <= Self.maximumBytes else { throw HistoryError.invalidPayload }
             }

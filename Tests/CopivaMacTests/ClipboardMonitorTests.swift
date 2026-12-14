@@ -21,7 +21,9 @@ final class ClipboardMonitorTests: XCTestCase {
     private func read(_ monitor: ClipboardMonitor,
                       source: String? = "test.synthetic.app",
                       exclusions: Set<String> = []) -> String? {
-        try? monitor.readNewText(sourceBundleID: source, excludedBundleIDs: exclusions)
+        guard let payload = try? monitor.readNewPayload(sourceBundleID: source, excludedBundleIDs: exclusions),
+              payload.kind == .text else { return nil }
+        return payload.plainText
     }
 
     func testConsentResumeAndPauseNeverImportExistingClipboard() {
@@ -116,6 +118,68 @@ final class ClipboardMonitorTests: XCTestCase {
         XCTAssertNil(read(monitor))
     }
 
+    func testOriginalAndPlainTextWritesPreserveSupportedBytesAndSuppressCapture() throws {
+        let board = board()
+        defer { board.releaseGlobally() }
+        let monitor = ClipboardMonitor(pasteboard: board)
+        monitor.setRecording(true)
+        let item = NSPasteboardItem()
+        let plain = Data("synthetic rich text".utf8)
+        let rtf = Data("{\\rtf1 synthetic rich text}".utf8)
+        let html = Data("<b>synthetic rich text</b>".utf8)
+        XCTAssertTrue(item.setData(plain, forType: .string))
+        XCTAssertTrue(item.setData(rtf, forType: .rtf))
+        XCTAssertTrue(item.setData(html, forType: .html))
+        board.clearContents()
+        XCTAssertTrue(board.writeObjects([item]))
+        let payload = try XCTUnwrap(try monitor.readNewPayload(
+            sourceBundleID: "test.synthetic.app", excludedBundleIDs: []))
+        XCTAssertEqual(payload.plainText, "synthetic rich text")
+        XCTAssertTrue(monitor.copyPayload(payload))
+        XCTAssertEqual(board.data(forType: .string), plain)
+        XCTAssertEqual(board.data(forType: .rtf), rtf)
+        XCTAssertEqual(board.data(forType: .html), html)
+        XCTAssertNil(try monitor.readNewPayload(sourceBundleID: nil, excludedBundleIDs: []))
+        XCTAssertTrue(monitor.copyPayload(payload, plainText: true))
+        XCTAssertEqual(board.data(forType: .string), plain)
+        XCTAssertFalse(board.types?.contains(.rtf) ?? true)
+        XCTAssertFalse(board.types?.contains(.html) ?? true)
+        XCTAssertNil(try monitor.readNewPayload(sourceBundleID: nil, excludedBundleIDs: []))
+    }
+
+    func testMultipleFileReferencesAndConfidentialItemAreHandledAsOneSnapshot() throws {
+        let board = board()
+        defer { board.releaseGlobally() }
+        let monitor = ClipboardMonitor(pasteboard: board)
+        monitor.setRecording(true)
+        let first = Data("file:///synthetic/one.txt".utf8)
+        let second = Data("file:///synthetic/two.txt".utf8)
+        let a = NSPasteboardItem()
+        let b = NSPasteboardItem()
+        XCTAssertTrue(a.setData(first, forType: .fileURL))
+        XCTAssertTrue(b.setData(second, forType: .fileURL))
+        board.clearContents()
+        XCTAssertTrue(board.writeObjects([a, b]))
+        let payload = try XCTUnwrap(try monitor.readNewPayload(sourceBundleID: nil, excludedBundleIDs: []))
+        XCTAssertEqual(payload.kind, .files)
+        XCTAssertTrue(monitor.copyPayload(payload))
+        XCTAssertEqual(board.pasteboardItems?.map { $0.data(forType: .fileURL) }, [first, second])
+        XCTAssertNil(try monitor.readNewPayload(sourceBundleID: nil, excludedBundleIDs: []))
+        XCTAssertFalse(monitor.copyPayload(payload, plainText: true))
+        XCTAssertEqual(board.pasteboardItems?.count, 2)
+
+        let provider = CountingProvider()
+        let confidential = NSPasteboardItem()
+        confidential.setDataProvider(provider, forTypes: [.fileURL])
+        XCTAssertTrue(confidential.setData(Data(), forType: .init("org.nspasteboard.ConcealedType")))
+        let ordinary = NSPasteboardItem()
+        ordinary.setDataProvider(provider, forTypes: [.fileURL])
+        board.clearContents()
+        XCTAssertTrue(board.writeObjects([ordinary, confidential]))
+        XCTAssertNil(try monitor.readNewPayload(sourceBundleID: nil, excludedBundleIDs: []))
+        XCTAssertEqual(provider.calls, 0)
+    }
+
     func testExcludedAndUnknownSourcesDoNotBecomeDelayedCaptures() {
         let board = board()
         defer { board.releaseGlobally() }
@@ -160,14 +224,14 @@ final class ClipboardMonitorTests: XCTestCase {
         item.setDataProvider(provider, forTypes: [.string])
         board.clearContents()
         XCTAssertTrue(board.writeObjects([item]))
-        XCTAssertThrowsError(try monitor.readNewText(
+        XCTAssertThrowsError(try monitor.readNewPayload(
             sourceBundleID: "test.synthetic.app", excludedBundleIDs: [])) {
             XCTAssertEqual($0 as? ClipboardReadError, .accessDenied)
         }
         XCTAssertEqual(provider.calls, 0)
         permission.denied = false
-        XCTAssertEqual(try monitor.readNewText(
-            sourceBundleID: "test.synthetic.app", excludedBundleIDs: []), "synthetic allowed copy")
+        XCTAssertEqual(try monitor.readNewPayload(
+            sourceBundleID: "test.synthetic.app", excludedBundleIDs: [])?.plainText, "synthetic allowed copy")
         XCTAssertEqual(provider.calls, 1)
     }
 

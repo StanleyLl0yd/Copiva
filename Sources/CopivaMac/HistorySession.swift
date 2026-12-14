@@ -36,6 +36,7 @@ public final class HistorySession {
         self.defaults = defaults
         monitor = ClipboardMonitor(pasteboard: pasteboard)
         hasConsented = defaults.bool(forKey: "captureConsent")
+            && defaults.bool(forKey: "captureFormatsConsent")
         let savedLimit = defaults.integer(forKey: "historyLimit")
         historyLimit = (1...HistoryStore.maximumHistoryCount).contains(savedLimit) ? savedLimit : 500
         excludedApplications = defaults.string(forKey: "excludedApplications") ?? ""
@@ -63,6 +64,8 @@ public final class HistorySession {
             isReady = true
             if hasConsented && defaults.bool(forKey: "recordingEnabled") {
                 setRecording(true)
+            } else if defaults.bool(forKey: "captureConsent") && !hasConsented {
+                notice = "Recording is paused until you consent to the new supported clipboard formats."
             }
             await reload()
             pollingTask = Task { @MainActor [weak self] in
@@ -84,21 +87,22 @@ public final class HistorySession {
         if consent {
             hasConsented = true
             defaults.set(true, forKey: "captureConsent")
+            defaults.set(true, forKey: "captureFormatsConsent")
         }
         monitor.setRecording(enabled)
         isRecording = enabled
         defaults.set(enabled, forKey: "recordingEnabled")
-        notice = enabled ? "Recording new text copies." : "Recording paused."
+        notice = enabled ? "Recording supported new copies." : "Recording paused."
     }
 
     func pollOnce() async {
         guard !isBusy, let store else { return }
         let excluded = Set(excludedApplications.split { $0 == "," || $0.isWhitespace }.map(String.init))
         do {
-            guard let text = try monitor.readNewText(
+            guard let payload = try monitor.readNewPayload(
                 sourceBundleID: NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
                 excludedBundleIDs: excluded) else { return }
-            _ = try await store.record(text)
+            _ = try await store.record(payload)
             await reload()
         } catch ClipboardReadError.accessDenied {
             setRecording(false)
@@ -161,12 +165,44 @@ public final class HistorySession {
         }
     }
 
+    public var clipboardChangeCount: Int { monitor.changeCount }
+
+    public func loadPayload(_ clip: TextClip, reportFailure: Bool = true) async -> ClipPayload? {
+        guard isReady, let store else { return nil }
+        do {
+            let payload = try await store.payload(for: clip)
+            guard isReady, !Task.isCancelled else { return nil }
+            return payload
+        } catch {
+            if reportFailure && !Task.isCancelled && isReady {
+                errorMessage = "The selected copy is no longer available or could not be read. No clipboard write was attempted."
+            }
+            return nil
+        }
+    }
+
     @discardableResult
-    public func copy(_ clip: TextClip) -> Bool {
-        let copied = monitor.copyText(clip.text)
+    public func copy(_ payload: ClipPayload, plainText: Bool = false,
+                     expectedChangeCount: Int) -> Bool {
+        lastCopyChangeCount = nil
+        guard isReady, !Task.isCancelled, monitor.changeCount == expectedChangeCount else {
+            notice = "Copy cancelled because the clipboard changed or history is unavailable."
+            return false
+        }
+        let copied = monitor.copyPayload(payload, plainText: plainText)
         lastCopyChangeCount = monitor.lastWriteChangeCount
         notice = copied ? "Copied. Use Command-V in the destination app." : "Copy failed. Try again."
         return copied
+    }
+
+    @discardableResult
+    public func copy(_ clip: TextClip) async -> Bool {
+        guard isReady, !isBusy else { return false }
+        isBusy = true
+        defer { isBusy = false }
+        let revision = clipboardChangeCount
+        guard let payload = await loadPayload(clip) else { return false }
+        return copy(payload, expectedChangeCount: revision)
     }
 
     public func togglePin(_ clip: TextClip) async {

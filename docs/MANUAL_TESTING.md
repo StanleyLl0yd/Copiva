@@ -35,3 +35,11 @@ Use only synthetic text such as `Copiva sample one`, `Copiva sample two` and `П
 - Check Return, Command-Return, mouse buttons and rapid repeat invocations; no duplicate automatic insertion.
 
 Record the artifact source commit, macOS version, architecture, tested target apps and pass/fail outcomes in issue #6. A failure keeps M1 open. Keep untested cases explicitly untested; do not infer them from CI.
+
+## M2 additional acceptance (issue #16)
+
+- Upgrade a synthetic schema-1 history and verify existing IDs/text/search. Pin multiple items, restart, reduce ordinary retention, clear ordinary history, and verify all pins remain; unpin explicitly and confirm ordinary retention applies. Search both sections, navigate additional pinned pages, and check keyboard access to Pin/Unpin.
+- Confirm previous text-only consent does not enable expanded capture automatically; consent again using the updated description. Copy synthetic rich text from TextEdit and a browser; Return preserves supported formatting, Shift-Return inserts only plain text, Command-Return copies original representations without inserting.
+- Copy a small synthetic PNG/TIFF and a pair of disposable local file references. Verify image thumbnail and file-name preview, restart, search by supported labels/names, and use Command-V in a compatible app if guarded automatic paste is unavailable. Verify no real file contents are imported and no unavailable file is opened.
+- Repeat confidential-marker, exclusion, denied access, permission revocation, focus changes, stale clipboard revision and cancellation cases for the new formats. Verify that every generated write is suppressed and that a newer clipboard copy is not overwritten while a selected payload is being loaded.
+- Report only synthetic results, actual target apps and version/source commit. M1 remains deferred in #6; M2 requires its own physical acceptance and mandatory exit audit.
