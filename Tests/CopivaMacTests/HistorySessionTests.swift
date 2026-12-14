@@ -67,6 +67,40 @@ final class HistorySessionTests: XCTestCase {
         await session.close()
     }
 
+    func testPinControlsKeepHistoryAcrossClearAndRestart() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("copiva-session-tests-\(UUID().uuidString)")
+        let suite = "copiva-session-tests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let board = NSPasteboard(name: .init(suite))
+        defer {
+            board.releaseGlobally()
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let store = try HistoryStore(directory: directory)
+        let first = try await store.record("synthetic keep")
+        _ = try await store.record("synthetic clear")
+        await store.close()
+        let session = HistorySession(directory: directory, defaults: defaults, pasteboard: board)
+        await session.open()
+        await session.togglePin(first)
+        XCTAssertEqual(session.clips.first?.id, first.id)
+        XCTAssertEqual(session.clips.first?.isPinned, true)
+        await session.clearHistory()
+        XCTAssertEqual(session.clips.map(\.id), [first.id])
+        await session.close()
+        let reopened = HistorySession(directory: directory, defaults: defaults, pasteboard: board)
+        await reopened.open()
+        let pinned = try XCTUnwrap(reopened.clips.first)
+        XCTAssertTrue(pinned.isPinned)
+        await reopened.togglePin(pinned)
+        XCTAssertEqual(reopened.clips, [first])
+        await reopened.clearHistory()
+        XCTAssertTrue(reopened.clips.isEmpty)
+        await reopened.close()
+    }
+
     func testCorruptStorageIsKeptAndCannotEnableCapture() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("copiva-session-tests-\(UUID().uuidString)")

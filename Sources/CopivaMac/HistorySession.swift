@@ -119,6 +119,7 @@ public final class HistorySession {
               (delta == -1 && pinnedPage > 0) || (delta == 1 && hasMorePinned) else { return }
         pinnedPage += delta
         hasMorePinned = false
+        clips.removeAll(where: \.isPinned)
         scheduleSearch()
     }
 
@@ -136,18 +137,18 @@ public final class HistorySession {
         reloadGeneration &+= 1
         let generation = reloadGeneration
         let expectedQuery = query
+        let page = pinnedPage
         do {
-            let page = pinnedPage
-            let pinned = try await store.search(expectedQuery, limit: Self.pinnedPageSize + 1,
-                                                pinned: true, offset: page * Self.pinnedPageSize)
-            let ordinary = try await store.search(expectedQuery, pinned: false)
+            let (pinned, ordinary) = try await store.searchSections(
+                expectedQuery, pinnedLimit: Self.pinnedPageSize + 1,
+                pinnedOffset: page * Self.pinnedPageSize)
             guard !Task.isCancelled, isReady, reloadGeneration == generation,
                   query == expectedQuery, pinnedPage == page else { return }
             clips = Array(pinned.prefix(Self.pinnedPageSize)) + ordinary
             hasMorePinned = pinned.count > Self.pinnedPageSize
         } catch {
             guard !Task.isCancelled, isReady, reloadGeneration == generation,
-                  query == expectedQuery else { return }
+                  query == expectedQuery, pinnedPage == page else { return }
             clips = []
             hasMorePinned = false
             if error as? HistoryError == .invalidQuery {

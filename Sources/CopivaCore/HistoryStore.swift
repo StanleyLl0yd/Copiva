@@ -10,7 +10,14 @@ public struct TextClip: Identifiable, Equatable, Sendable {
     public let id: Int64
     public let text: String
     public let copiedAt: Date
-    public var isPinned = false
+    public let isPinned: Bool
+
+    init(id: Int64, text: String, copiedAt: Date, isPinned: Bool = false) {
+        self.id = id
+        self.text = text
+        self.copiedAt = copiedAt
+        self.isPinned = isPinned
+    }
 }
 
 public enum HistoryError: Error, Equatable, Sendable {
@@ -173,6 +180,12 @@ public actor HistoryStore {
                     copiedAt: Date(timeIntervalSince1970: timestamp), isPinned: pinned == 1))
             }
         }
+    }
+
+    public func searchSections(_ query: String, pinnedLimit: Int, pinnedOffset: Int)
+        throws -> (pinned: [TextClip], ordinary: [TextClip]) {
+        (try search(query, limit: pinnedLimit, pinned: true, offset: pinnedOffset),
+         try search(query, pinned: false))
     }
 
     @discardableResult
