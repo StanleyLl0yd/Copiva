@@ -15,7 +15,7 @@ public enum PasteOutcome: Equatable, Sendable {
         switch self {
         case .pasteRequested: "Paste requested in the destination app."
         case .copiedPermissionRequired: "Copied. Enable Copiva in Accessibility settings, then open the picker again. You can also paste with Command-V."
-        case .copiedFocusChanged: "Copied. The destination changed or could not be verified; use Command-V where you want the text."
+        case .copiedFocusChanged: "Copied. The destination changed or could not be verified; use Command-V where you want the item."
         case .copiedUnavailable: "Copied. Automatic paste is unavailable; use Command-V in the destination app."
         case .copyFailed: "Copy failed. No paste was sent."
         case .cancelled: "Paste cancelled."

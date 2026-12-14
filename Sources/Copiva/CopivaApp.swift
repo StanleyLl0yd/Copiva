@@ -55,6 +55,8 @@ private struct HistoryMenu: View {
     @State private var recordingShortcut = false
     @State private var askingConsent = false
     @State private var askingClear = false
+    @State private var askingDelete = false
+    @State private var deletingClip: TextClip?
     @State private var showingSettings = false
 
     var body: some View {
@@ -76,7 +78,7 @@ private struct HistoryMenu: View {
                 Text(error).font(.caption).foregroundStyle(.red)
             }
             HStack {
-                Button(session.isRecording ? "Pause recording" : "Record copied text") {
+                Button(session.isRecording ? "Pause recording" : "Record clipboard copies") {
                     if session.isRecording {
                         session.setRecording(false)
                     } else if session.hasConsented {
@@ -94,7 +96,7 @@ private struct HistoryMenu: View {
                 }
                 .accessibilityLabel("History settings")
             }
-            TextField("Search copied text", text: $session.query)
+            TextField("Search copies", text: $session.query)
                 .textFieldStyle(.roundedBorder)
                 .onChange(of: session.query) { session.search() }
                 .disabled(!session.isReady)
@@ -107,8 +109,12 @@ private struct HistoryMenu: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 4) {
                         ForEach(session.clips) { clip in
+                            if clip.id == session.clips.first(where: { $0.isPinned == clip.isPinned })?.id {
+                                Text(clip.isPinned ? "Pinned" : "History")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
                             Button {
-                                session.copy(clip)
+                                Task { await session.copy(clip) }
                             } label: {
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(verbatim: String(clip.text.prefix(300)))
@@ -119,11 +125,33 @@ private struct HistoryMenu: View {
                                 .padding(8).contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .help("Copy this item to the clipboard")
+                            .disabled(!session.hasCurrentResults || session.isBusy)
+                            .help("Copy this item with its supported original formats")
+                            .contextMenu {
+                                Button(clip.isPinned ? "Unpin (history limits apply)" : "Pin") {
+                                    Task { await session.togglePin(clip) }
+                                }
+                                .disabled(!session.hasCurrentResults || session.isBusy)
+                                Button("Delete…", role: .destructive) {
+                                    deletingClip = clip
+                                    askingDelete = true
+                                }
+                                .disabled(!session.hasCurrentResults || session.isBusy)
+                            }
                         }
                     }
                 }
                 .frame(height: 260)
+            }
+            if session.pinnedPage > 0 || session.hasMorePinned {
+                HStack {
+                    Button("Previous pins") { session.changePinnedPage(by: -1) }
+                        .disabled(session.pinnedPage == 0)
+                    Spacer()
+                    Button("More pins") { session.changePinnedPage(by: 1) }
+                        .disabled(!session.hasMorePinned)
+                }
+                .disabled(session.isBusy || !session.isReady)
             }
             if showingSettings {
                 Divider()
@@ -155,7 +183,7 @@ private struct HistoryMenu: View {
                     .textFieldStyle(.roundedBorder)
                 Text("Exclusions use the app in front when a copy is observed. Confidential markers are skipped, but unmarked secrets can still be saved.")
                     .font(.caption).foregroundStyle(.secondary)
-                Button("Clear saved history…", role: .destructive) { askingClear = true }
+                Button("Clear ordinary history…", role: .destructive) { askingClear = true }
                     .disabled(!session.isReady || session.isBusy)
             }
             if let notice = session.notice {
@@ -165,19 +193,30 @@ private struct HistoryMenu: View {
             Button("Quit Copiva", action: onQuit)
         }
         .padding(16).frame(width: 380)
-        .alert("Save copied text on this Mac?", isPresented: $askingConsent) {
+        .alert("Save clipboard copies on this Mac?", isPresented: $askingConsent) {
             Button("Enable recording") { session.setRecording(true, consent: true) }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("New text copies will be stored locally, without encryption. Copiva skips recognized confidential markers, but cannot identify every password or secret. macOS may also ask to allow clipboard access. You can pause recording, exclude apps, or clear history in settings.")
+            Text("Supported text, RTF, HTML, images and local file references (not file contents) will be stored on this Mac without encryption. Copiva skips recognized confidential markers, but cannot identify every password or secret. macOS may also ask to allow clipboard access. You can pause recording, exclude apps, or clear ordinary history in settings.")
         }
-        .alert("Clear all saved history?", isPresented: $askingClear) {
+        .alert("Delete selected copy?", isPresented: $askingDelete, presenting: deletingClip) { clip in
+            Button("Delete", role: .destructive) {
+                deletingClip = nil
+                Task { await session.deleteClip(clip) }
+            }
+            Button("Cancel", role: .cancel) { deletingClip = nil }
+        } message: { clip in
+            Text(clip.isPinned
+                 ? "This removes the pinned copy from Copiva. Your clipboard is not changed. Backups may retain older data."
+                 : "This removes the selected copy from Copiva. Your clipboard is not changed. Backups may retain older data.")
+        }
+        .alert("Clear ordinary history?", isPresented: $askingClear) {
             Button("Clear history", role: .destructive) {
                 Task { await session.clearHistory() }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This removes saved text copies from Copiva. It does not change your current clipboard. Filesystem backups may retain older data.")
+            Text("This removes ordinary saved copies from Copiva. Pinned copies and your current clipboard are kept. Filesystem backups may retain older data.")
         }
     }
 }

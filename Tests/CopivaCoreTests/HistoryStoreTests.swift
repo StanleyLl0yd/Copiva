@@ -181,11 +181,11 @@ final class HistoryStoreTests: XCTestCase {
         let store = try HistoryStore(directory: directory)
         _ = try await store.record("keep this history")
         await store.close()
-        try sql("PRAGMA user_version = 2", in: directory)
+        try sql("PRAGMA user_version = 4", in: directory)
         let path = directory.appendingPathComponent("history.sqlite3")
         let before = try Data(contentsOf: path)
         XCTAssertThrowsError(try HistoryStore(directory: directory)) {
-            XCTAssertEqual($0 as? HistoryError, .unsupportedSchema(2))
+            XCTAssertEqual($0 as? HistoryError, .unsupportedSchema(4))
         }
         XCTAssertEqual(try Data(contentsOf: path), before)
     }
@@ -407,6 +407,282 @@ final class HistoryStoreTests: XCTestCase {
         XCTAssertEqual(committedMatches, rows)
         XCTAssertTrue(originalMatches.isEmpty)
         await recovered.close()
+    }
+
+    func testPinsSurviveRetentionClearAndReopen() async throws {
+        let directory = location()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try HistoryStore(directory: directory, limit: 1)
+        let first = try await store.record("synthetic pinned original")
+        let pinned = try await store.setPinned(id: first.id, pinned: true)
+        XCTAssertTrue(pinned)
+        let second = try await store.record("synthetic ordinary")
+        let results = try await store.search("synthetic")
+        XCTAssertEqual(results.map(\.id), [first.id, second.id])
+        XCTAssertEqual(results.map(\.isPinned), [true, false])
+        try await store.setLimit(1)
+        try await store.clearOrdinaryHistory()
+        await store.close()
+
+        let reopened = try HistoryStore(directory: directory, limit: 1)
+        let saved = try await reopened.search("pinned", pinned: true)
+        XCTAssertEqual(saved.map(\.id), [first.id])
+        XCTAssertEqual(saved.first?.text, first.text)
+        XCTAssertEqual(saved.first?.copiedAt, first.copiedAt)
+        XCTAssertEqual(saved.first?.isPinned, true)
+        let ordinary = try await reopened.search(pinned: false)
+        XCTAssertTrue(ordinary.isEmpty)
+        let unpinned = try await reopened.setPinned(id: first.id, pinned: false)
+        XCTAssertTrue(unpinned)
+        try await reopened.clearOrdinaryHistory()
+        let empty = try await reopened.search()
+        XCTAssertTrue(empty.isEmpty)
+        await reopened.close()
+    }
+
+    func testPinPagingAndExplicitRemoval() async throws {
+        let directory = location()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try HistoryStore(directory: directory, limit: 1)
+        let first = try await store.record("synthetic shared word")
+        _ = try await store.setPinned(id: first.id, pinned: true)
+        let second = try await store.record("synthetic shared word")
+        _ = try await store.setPinned(id: second.id, pinned: true)
+        let third = try await store.record("synthetic shared word")
+        let page1 = try await store.search("shared", limit: 1, pinned: true)
+        let page2 = try await store.search("shared", limit: 1, pinned: true, offset: 1)
+        let ordinary = try await store.search("shared", pinned: false)
+        XCTAssertEqual(page1.map(\.id), [second.id])
+        XCTAssertEqual(page2.map(\.id), [first.id])
+        XCTAssertEqual(ordinary.map(\.id), [third.id])
+        let removed = try await store.remove(id: first.id)
+        XCTAssertTrue(removed)
+        let remaining = try await store.search(pinned: true)
+        XCTAssertEqual(remaining.map(\.id), [second.id])
+        await store.close()
+    }
+
+    func testSchemaOneMigrationPreservesIDsTextAndSearch() async throws {
+        let directory = location()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try sql("""
+            CREATE TABLE clips(id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, copied_at REAL NOT NULL);
+            CREATE VIRTUAL TABLE clips_fts USING fts5(text, content='clips', content_rowid='id',
+                tokenize='unicode61 remove_diacritics 2');
+            CREATE TRIGGER clips_insert AFTER INSERT ON clips BEGIN
+                INSERT INTO clips_fts(rowid, text) VALUES (new.id, new.text);
+            END;
+            CREATE TRIGGER clips_delete AFTER DELETE ON clips BEGIN
+                INSERT INTO clips_fts(clips_fts, rowid, text) VALUES ('delete', old.id, old.text);
+            END;
+            PRAGMA application_id = 1129338433;
+            PRAGMA user_version = 1;
+            INSERT INTO clips(id, text, copied_at) VALUES (42, 'synthetic migrated café', 1234);
+            """, in: directory)
+        let store = try HistoryStore(directory: directory, limit: 1)
+        let rows = try await store.search("cafe")
+        XCTAssertEqual(rows.map(\.id), [42])
+        XCTAssertEqual(rows.first?.text, "synthetic migrated café")
+        XCTAssertEqual(rows.first?.copiedAt, Date(timeIntervalSince1970: 1234))
+        XCTAssertEqual(rows.first?.isPinned, false)
+        _ = try await store.setPinned(id: 42, pinned: true)
+        let next = try await store.record("synthetic next")
+        XCTAssertGreaterThan(next.id, 42)
+        await store.close()
+        let reopened = try HistoryStore(directory: directory)
+        let saved = try await reopened.search("cafe", pinned: true)
+        XCTAssertEqual(saved.map(\.id), [42])
+        await reopened.close()
+    }
+
+    func testUnpinAndFailedPruneAreAtomic() async throws {
+        let directory = location()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try HistoryStore(directory: directory, limit: 1)
+        let first = try await store.record("synthetic first")
+        _ = try await store.setPinned(id: first.id, pinned: true)
+        _ = try await store.record("synthetic newer")
+        try sql("""
+            CREATE TRIGGER reject_unpin_prune BEFORE DELETE ON clips
+            WHEN old.id = \(first.id) BEGIN
+                SELECT RAISE(FAIL, 'synthetic prune failure');
+            END;
+            """, in: directory)
+        do {
+            _ = try await store.setPinned(id: first.id, pinned: false)
+            XCTFail("Unpin must roll back when pruning fails")
+        } catch {
+            XCTAssertEqual(error as? HistoryError, .database(SQLITE_CONSTRAINT))
+        }
+        let saved = try await store.search(pinned: true)
+        XCTAssertEqual(saved.map(\.id), [first.id])
+        try sql("DROP TRIGGER reject_unpin_prune", in: directory)
+        _ = try await store.setPinned(id: first.id, pinned: false)
+        let remaining = try await store.search("first")
+        XCTAssertTrue(remaining.isEmpty)
+        await store.close()
+    }
+
+    func testRichAndFileRepresentationsSurviveRestartAndPinning() async throws {
+        let directory = location()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try HistoryStore(directory: directory, limit: 1)
+        let text = "synthetic rich café"
+        let rich = try ClipPayload(items: [[
+            .init(format: .plainText, data: Data(text.utf8)),
+            .init(format: .rtf, data: Data("{\\rtf1 synthetic rich}".utf8)),
+            .init(format: .html, data: Data("<b>synthetic rich</b>".utf8))
+        ]])
+        let first = try await store.record(rich)
+        _ = try await store.setPinned(id: first.id, pinned: true)
+        let files = try ClipPayload(items: [
+            [.init(format: .fileURL, data: Data("file:///synthetic/example%20one.txt".utf8))],
+            [.init(format: .fileURL, data: Data("file:///synthetic/example%20two.txt".utf8))]
+        ])
+        let second = try await store.record(files)
+        XCTAssertEqual(second.kind, .files)
+        await store.close()
+
+        let reopened = try HistoryStore(directory: directory, limit: 1)
+        let found = try await reopened.search("cafe", pinned: true)
+        let pinned = try XCTUnwrap(found.first)
+        let restoredRich = try await reopened.payload(for: pinned)
+        let restoredFiles = try await reopened.payload(for: second)
+        XCTAssertEqual(restoredRich, rich)
+        XCTAssertEqual(restoredFiles, files)
+        let fileSearch = try await reopened.search("example")
+        XCTAssertEqual(fileSearch.map(\.id), [second.id])
+        try await reopened.clearOrdinaryHistory()
+        let kept = try await reopened.payload(for: pinned)
+        XCTAssertEqual(kept, rich)
+        do {
+            _ = try await reopened.payload(for: second)
+            XCTFail("Deleted payload must not be copied from stale metadata")
+        } catch {
+            XCTAssertEqual(error as? HistoryError, .clipUnavailable)
+        }
+        await reopened.close()
+    }
+
+    func testRejectsMalformedAndUnboundedRepresentations() throws {
+        XCTAssertThrowsError(try ClipPayload(items: [[
+            .init(format: .fileURL, data: Data("https://example.invalid/synthetic".utf8))
+        ]]))
+        XCTAssertThrowsError(try ClipPayload(items: [[
+            .init(format: .fileURL, data: Data("file://remote.invalid/synthetic".utf8))
+        ]]))
+        XCTAssertThrowsError(try ClipPayload(items: [[
+            .init(format: .plainText, data: Data([0xff]))
+        ]]))
+        XCTAssertThrowsError(try ClipPayload(items: [[
+            .init(format: .plainText, data: Data("synthetic".utf8)),
+            .init(format: .html, data: Data(repeating: 1, count: 1024 * 1024 + 1))
+        ]]))
+        XCTAssertThrowsError(try ClipPayload(items: [[
+            .init(format: .png, data: Data([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+                + Data(repeating: 1, count: ClipPayload.maximumBytes - 8)),
+            .init(format: .tiff, data: Data([0x49, 0x49, 0x2a, 0]))
+        ]]))
+    }
+
+    func testByteRetentionKeepsPinnedCopiesAndRejectsOversizeNewCopy() async throws {
+        let directory = location()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try HistoryStore(directory: directory, limit: 10, ordinaryByteLimit: 20)
+        let first = try await store.record("synthetic 1")
+        _ = try await store.setPinned(id: first.id, pinned: true)
+        let second = try await store.record("synthetic 2")
+        let third = try await store.record("synthetic 3")
+        let remaining = try await store.search()
+        XCTAssertEqual(remaining.map(\.id), [first.id, third.id])
+        do {
+            _ = try await store.payload(for: second)
+            XCTFail("Byte retention must remove the older ordinary clip")
+        } catch {
+            XCTAssertEqual(error as? HistoryError, .clipUnavailable)
+        }
+        do {
+            _ = try await store.record(String(repeating: "x", count: 21))
+            XCTFail("An individually oversize copy must not evict prior history")
+        } catch {
+            XCTAssertEqual(error as? HistoryError, .invalidPayload)
+        }
+        let unchanged = try await store.search()
+        XCTAssertEqual(unchanged, remaining)
+        await store.close()
+    }
+
+    func testSchemaTwoMigrationPreservesExistingPinAndText() async throws {
+        let directory = location()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try sql("""
+            CREATE TABLE clips(id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, copied_at REAL NOT NULL,
+                pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0, 1)));
+            CREATE INDEX clips_pinned_id ON clips(pinned, id);
+            CREATE VIRTUAL TABLE clips_fts USING fts5(text, content='clips', content_rowid='id',
+                tokenize='unicode61 remove_diacritics 2');
+            CREATE TRIGGER clips_insert AFTER INSERT ON clips BEGIN
+                INSERT INTO clips_fts(rowid, text) VALUES (new.id, new.text);
+            END;
+            CREATE TRIGGER clips_delete AFTER DELETE ON clips BEGIN
+                INSERT INTO clips_fts(clips_fts, rowid, text) VALUES ('delete', old.id, old.text);
+            END;
+            PRAGMA application_id = 1129338433;
+            PRAGMA user_version = 2;
+            INSERT INTO clips(id, text, copied_at, pinned) VALUES (42, 'synthetic pin', 1234, 1);
+            """, in: directory)
+        let store = try HistoryStore(directory: directory, limit: 1)
+        let rows = try await store.search("pin", pinned: true)
+        let first = try XCTUnwrap(rows.first)
+        XCTAssertEqual(first.id, 42)
+        XCTAssertTrue(first.isPinned)
+        let payload = try await store.payload(for: first)
+        XCTAssertEqual(payload.plainText, "synthetic pin")
+        _ = try await store.record("ordinary")
+        try await store.clearOrdinaryHistory()
+        let saved = try await store.search()
+        XCTAssertEqual(saved, [first])
+        await store.close()
+    }
+
+    func testImageBytesAreStoredWithoutIncludingMediaInSearchRows() async throws {
+        let directory = location()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let png = try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aL5sAAAAASUVORK5CYII="))
+        let image = try ClipPayload(items: [[.init(format: .png, data: png)]])
+        let store = try HistoryStore(directory: directory)
+        let clip = try await store.record(image)
+        XCTAssertEqual(clip.kind, .image)
+        XCTAssertEqual(clip.text, "Image")
+        let matches = try await store.search("image")
+        XCTAssertEqual(matches, [clip])
+        await store.close()
+        let reopened = try HistoryStore(directory: directory)
+        let restored = try await reopened.payload(for: clip)
+        XCTAssertEqual(restored, image)
+        await reopened.close()
+    }
+
+    func testOversizedStoredBlobFailsWithoutReset() async throws {
+        let directory = location()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try HistoryStore(directory: directory)
+        let clip = try await store.record("synthetic keep")
+        await store.close()
+        try sql("UPDATE clips SET payload = zeroblob(10 * 1024 * 1024)", in: directory)
+        let path = directory.appendingPathComponent("history.sqlite3")
+        let before = try Data(contentsOf: path)
+        let reopened = try HistoryStore(directory: directory)
+        do {
+            _ = try await reopened.payload(for: clip)
+            XCTFail("An oversized stored payload must not be copied")
+        } catch {
+            XCTAssertTrue(error is HistoryError)
+        }
+        await reopened.close()
+        XCTAssertEqual(try Data(contentsOf: path), before)
     }
 
     func testAncestorAliasIsAcceptedAndDanglingDatabaseLinkIsRejected() async throws {

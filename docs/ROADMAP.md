@@ -17,7 +17,7 @@ M0 runtime acceptance is confirmed by the owner. The complete exit record is in 
 
 ## M1 — First usable clipboard history
 
-Text capture, local history, and the keyboard picker are implemented. The immediate priority is to verify capture, search, insertion into the intended field, and focus restoration in real macOS apps. When Copiva cannot verify the destination or lacks Accessibility permission, the selected item should still be available to paste manually. [Issue #6](https://github.com/StanleyLl0yd/Copiva/issues/6) tracks acceptance.
+Text capture, local history, and the keyboard picker are implemented. On 2026-12-14 the owner [conditionally accepted M1 and authorized progression to M2](https://github.com/StanleyLl0yd/Copiva/issues/6#issuecomment-7698815943) because physical macOS testing is unavailable. The unchecked items retain deferred physical verification; the exception does not waive M2 or final stable-release acceptance requirements. Verify capture, search, insertion into the intended field, and focus restoration in real macOS apps when available. When Copiva cannot verify the destination or lacks Accessibility permission, the selected item should still be available to paste manually. [Issue #6](https://github.com/StanleyLl0yd/Copiva/issues/6) tracks acceptance.
 - [ ] Observe supported clipboard changes without recording app-generated writes
 - [ ] Persist ordinary text history in SQLite
 - [ ] Quick picker; assignable global keyboard shortcut

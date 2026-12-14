@@ -4,6 +4,10 @@ import CopivaMac
 import Observation
 import SwiftUI
 
+private enum PickerAction: Equatable {
+    case original, plainText, copy
+}
+
 @MainActor @Observable
 final class PickerState {
     var selection = PickerSelection()
@@ -18,11 +22,13 @@ final class PickerController: NSObject, NSWindowDelegate {
     private let paste = PasteCoordinator()
     private var panel: PickerPanel?
     private var isShowing = false
+    private var presentationGeneration: UInt64 = 0
 
     init(session: HistorySession) { self.session = session }
 
     func toggle() {
         if isShowing { dismiss(); return }
+        presentationGeneration &+= 1
         paste.prepare()
         state.message = nil
         session.query = ""
@@ -31,8 +37,8 @@ final class PickerController: NSObject, NSWindowDelegate {
         let panel = panel ?? makePanel()
         panel.contentView = NSHostingView(rootView: HistoryPicker(
             session: session, state: state,
-            onCopy: { [weak self] in self?.copySelected() },
-            onPaste: { [weak self] in self?.pasteSelected() },
+            onCopy: { [weak self] in self?.perform(.copy) },
+            onPaste: { [weak self] plain in self?.perform(plain ? .plainText : .original) },
             onDismiss: { [weak self] in self?.dismiss() }))
         let pointer = NSEvent.mouseLocation
         if let screen = NSScreen.screens.first(where: { $0.frame.contains(pointer) }) ?? NSScreen.main {
@@ -59,15 +65,14 @@ final class PickerController: NSObject, NSWindowDelegate {
         panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         panel.delegate = self
         panel.onMove = { [weak self] in self?.state.selection.move(by: $0) }
-        panel.onChoose = { [weak self] copyOnly in
-            if copyOnly { self?.copySelected() } else { self?.pasteSelected() }
-        }
+        panel.onChoose = { [weak self] action in self?.perform(action) }
         panel.onCancel = { [weak self] in self?.dismiss() }
         self.panel = panel
         return panel
     }
 
     func dismiss() {
+        presentationGeneration &+= 1
         paste.cancel()
         dismissForAction()
     }
@@ -81,25 +86,38 @@ final class PickerController: NSObject, NSWindowDelegate {
         session.clips.first { $0.id == state.selection.selectedID }
     }
 
-    private func copySelected() {
-        guard !state.isBusy, session.isReady, !session.isBusy, let selected else { return }
-        if session.copy(selected) { dismiss() }
-    }
-
-    private func pasteSelected() {
-        guard !state.isBusy, session.isReady, !session.isBusy, let selected else { return }
+    private func perform(_ action: PickerAction) {
+        guard !state.isBusy, session.hasCurrentResults, !session.isBusy, let selected else { return }
+        if action == .plainText && selected.kind != .text {
+            state.message = "Plain-text paste is available for text copies."
+            return
+        }
+        let presentation = presentationGeneration
+        let revision = session.clipboardChangeCount
         state.isBusy = true
         Task { @MainActor [weak self] in
             guard let self else { return }
+            defer { state.isBusy = false }
+            guard let payload = await session.loadPayload(selected),
+                  isShowing, presentationGeneration == presentation,
+                  state.selection.selectedID == selected.id,
+                  session.hasCurrentResults, session.clips.contains(selected), !session.isBusy else { return }
+            if action == .copy {
+                if session.copy(payload, for: selected, expectedChangeCount: revision) { dismiss() }
+                return
+            }
             let outcome = await paste.paste(
                 selected, dismiss: { self.dismissForAction() },
-                copy: { clip in
-                    guard self.session.copy(clip) else { return nil }
+                copy: { _ in
+                    guard self.presentationGeneration == presentation,
+                          self.session.hasCurrentResults, self.session.clips.contains(selected),
+                          !self.session.isBusy,
+                          self.session.copy(payload, for: selected, plainText: action == .plainText,
+                                            expectedChangeCount: revision) else { return nil }
                     return self.session.lastCopyChangeCount
                 })
             state.message = outcome.message
             session.notice = outcome.message
-            state.isBusy = false
         }
     }
 
@@ -116,7 +134,7 @@ final class PickerController: NSObject, NSWindowDelegate {
 @MainActor
 private final class PickerPanel: NSPanel {
     var onMove: ((Int) -> Void)?
-    var onChoose: ((Bool) -> Void)?
+    var onChoose: ((PickerAction) -> Void)?
     var onCancel: (() -> Void)?
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
@@ -136,8 +154,8 @@ private final class PickerPanel: NSPanel {
             if event.keyCode == 126 { onMove?(-1); return }
         }
         if [36, 76].contains(event.keyCode),
-           modifiers.isEmpty || modifiers == .command {
-            onChoose?(modifiers == .command)
+           modifiers.isEmpty || modifiers == .command || modifiers == .shift {
+            onChoose?(modifiers == .command ? .copy : (modifiers == .shift ? .plainText : .original))
             return
         }
         super.sendEvent(event)
@@ -148,9 +166,24 @@ private struct HistoryPicker: View {
     @Bindable var session: HistorySession
     @Bindable var state: PickerState
     let onCopy: () -> Void
-    let onPaste: () -> Void
+    let onPaste: (Bool) -> Void
     let onDismiss: () -> Void
     @FocusState private var searchFocused: Bool
+    @State private var thumbnail: NSImage?
+
+    private var selectedClip: TextClip? {
+        session.clips.first { $0.id == state.selection.selectedID }
+    }
+
+    private func refreshThumbnail() async {
+        thumbnail = nil
+        guard let selectedClip, selectedClip.kind == .image else { return }
+        do { try await Task.sleep(for: .milliseconds(150)) }
+        catch { return }
+        guard let payload = await session.loadPayload(selectedClip, reportFailure: false),
+              !Task.isCancelled, state.selection.selectedID == selectedClip.id else { return }
+        thumbnail = ClipImagePreview.thumbnail(for: payload)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -159,7 +192,7 @@ private struct HistoryPicker: View {
                 Spacer()
                 Button("Close", action: onDismiss)
             }
-            TextField("Search copied text", text: $session.query)
+            TextField("Search copies", text: $session.query)
                 .textFieldStyle(.roundedBorder).focused($searchFocused)
                 .onChange(of: session.query) { session.search() }
                 .disabled(!session.isReady || state.isBusy)
@@ -171,10 +204,19 @@ private struct HistoryPicker: View {
                                 .foregroundStyle(.secondary).padding()
                         }
                         ForEach(session.clips) { clip in
+                            if clip.id == session.clips.first(where: { $0.isPinned == clip.isPinned })?.id {
+                                Text(clip.isPinned ? "Pinned" : "History")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
                             Button {
                                 state.selection.select(clip.id)
                             } label: {
                                 VStack(alignment: .leading, spacing: 3) {
+                                    if clip.kind != .text {
+                                        Label(clip.kind == .image ? "Image" : "Files",
+                                              systemImage: clip.kind == .image ? "photo" : "doc")
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    }
                                     Text(verbatim: String(clip.text.prefix(300))).lineLimit(2)
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                     Text(clip.copiedAt, style: .relative)
@@ -195,6 +237,21 @@ private struct HistoryPicker: View {
                 }
             }
             .frame(maxHeight: .infinity)
+            if let thumbnail {
+                Image(nsImage: thumbnail)
+                    .resizable().scaledToFit().frame(maxHeight: 76)
+                    .accessibilityLabel("Selected image preview")
+            }
+            if session.pinnedPage > 0 || session.hasMorePinned {
+                HStack {
+                    Button("Previous pins") { session.changePinnedPage(by: -1) }
+                        .disabled(session.pinnedPage == 0)
+                    Spacer()
+                    Button("More pins") { session.changePinnedPage(by: 1) }
+                        .disabled(!session.hasMorePinned)
+                }
+                .disabled(state.isBusy || session.isBusy || !session.isReady)
+            }
             if let error = session.errorMessage {
                 Text(error).font(.caption).foregroundStyle(.red)
             }
@@ -202,16 +259,25 @@ private struct HistoryPicker: View {
                 Text(message).font(.caption).foregroundStyle(.secondary)
             }
             HStack {
+                if let clip = session.clips.first(where: { $0.id == state.selection.selectedID }) {
+                    Button(clip.isPinned ? "Unpin" : "Pin") {
+                        Task { await session.togglePin(clip) }
+                    }
+                    .help(clip.isPinned ? "Unpin; ordinary history limits apply" : "Keep this copy indefinitely")
+                }
                 Button("Copy · ⌘↩", action: onCopy)
                 Spacer()
-                Button("Paste · ↩", action: onPaste)
+                Button("Plain · ⇧↩") { onPaste(true) }
+                    .disabled(selectedClip?.kind != .text)
+                Button("Paste · ↩") { onPaste(false) }
             }
-            .disabled(state.selection.selectedID == nil || state.isBusy || !session.isReady || session.isBusy)
-            Text("↑ ↓ choose · Esc close. If automatic paste is unavailable, the item is copied for Command-V.")
+            .disabled(state.selection.selectedID == nil || state.isBusy || !session.hasCurrentResults || session.isBusy)
+            Text("↑ ↓ choose · Esc close. Return uses supported original formats; if automatic paste is unavailable, use Command-V.")
                 .font(.caption2).foregroundStyle(.secondary)
         }
         .padding(18).padding(.top, 16)
         .onAppear { searchFocused = true }
+        .task(id: state.selection.selectedID) { await refreshThumbnail() }
         .onChange(of: session.clips.map(\.id)) { state.selection.update(ids: session.clips.map(\.id)) }
     }
 }
