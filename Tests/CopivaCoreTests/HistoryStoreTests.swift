@@ -181,11 +181,11 @@ final class HistoryStoreTests: XCTestCase {
         let store = try HistoryStore(directory: directory)
         _ = try await store.record("keep this history")
         await store.close()
-        try sql("PRAGMA user_version = 3", in: directory)
+        try sql("PRAGMA user_version = 4", in: directory)
         let path = directory.appendingPathComponent("history.sqlite3")
         let before = try Data(contentsOf: path)
         XCTAssertThrowsError(try HistoryStore(directory: directory)) {
-            XCTAssertEqual($0 as? HistoryError, .unsupportedSchema(3))
+            XCTAssertEqual($0 as? HistoryError, .unsupportedSchema(4))
         }
         XCTAssertEqual(try Data(contentsOf: path), before)
     }
@@ -522,6 +522,67 @@ final class HistoryStoreTests: XCTestCase {
         let remaining = try await store.search("first")
         XCTAssertTrue(remaining.isEmpty)
         await store.close()
+    }
+
+    func testRichAndFileRepresentationsSurviveRestartAndPinning() async throws {
+        let directory = location()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try HistoryStore(directory: directory, limit: 1)
+        let text = "synthetic rich café"
+        let rich = try ClipPayload(items: [[
+            .init(format: .plainText, data: Data(text.utf8)),
+            .init(format: .rtf, data: Data("{\\rtf1 synthetic rich}".utf8)),
+            .init(format: .html, data: Data("<b>synthetic rich</b>".utf8))
+        ]])
+        let first = try await store.record(rich)
+        _ = try await store.setPinned(id: first.id, pinned: true)
+        let files = try ClipPayload(items: [
+            [.init(format: .fileURL, data: Data("file:///synthetic/example%20one.txt".utf8))],
+            [.init(format: .fileURL, data: Data("file:///synthetic/example%20two.txt".utf8))]
+        ])
+        let second = try await store.record(files)
+        XCTAssertEqual(second.kind, .files)
+        await store.close()
+
+        let reopened = try HistoryStore(directory: directory, limit: 1)
+        let found = try await reopened.search("cafe", pinned: true)
+        let pinned = try XCTUnwrap(found.first)
+        let restoredRich = try await reopened.payload(for: pinned)
+        let restoredFiles = try await reopened.payload(for: second)
+        XCTAssertEqual(restoredRich, rich)
+        XCTAssertEqual(restoredFiles, files)
+        let fileSearch = try await reopened.search("example")
+        XCTAssertEqual(fileSearch.map(\.id), [second.id])
+        try await reopened.clearOrdinaryHistory()
+        let kept = try await reopened.payload(for: pinned)
+        XCTAssertEqual(kept, rich)
+        do {
+            _ = try await reopened.payload(for: second)
+            XCTFail("Deleted payload must not be copied from stale metadata")
+        } catch {
+            XCTAssertEqual(error as? HistoryError, .clipUnavailable)
+        }
+        await reopened.close()
+    }
+
+    func testRejectsMalformedAndUnboundedRepresentations() throws {
+        XCTAssertThrowsError(try ClipPayload(items: [[
+            .init(format: .fileURL, data: Data("https://example.invalid/synthetic".utf8))
+        ]]))
+        XCTAssertThrowsError(try ClipPayload(items: [[
+            .init(format: .fileURL, data: Data("file://remote.invalid/synthetic".utf8))
+        ]]))
+        XCTAssertThrowsError(try ClipPayload(items: [[
+            .init(format: .plainText, data: Data([0xff]))
+        ]]))
+        XCTAssertThrowsError(try ClipPayload(items: [[
+            .init(format: .plainText, data: Data("synthetic".utf8)),
+            .init(format: .html, data: Data(repeating: 1, count: 1024 * 1024 + 1))
+        ]]))
+        XCTAssertThrowsError(try ClipPayload(items: [[
+            .init(format: .png, data: Data(repeating: 1, count: ClipPayload.maximumBytes)),
+            .init(format: .tiff, data: Data([1]))
+        ]]))
     }
 
     func testAncestorAliasIsAcceptedAndDanglingDatabaseLinkIsRejected() async throws {
