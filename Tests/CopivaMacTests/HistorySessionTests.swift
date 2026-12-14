@@ -132,6 +132,36 @@ final class HistorySessionTests: XCTestCase {
         await reopened.close()
     }
 
+    func testExplicitPinnedDeletionKeepsOtherPinsAndClipboard() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("copiva-session-tests-\(UUID().uuidString)")
+        let suite = "copiva-session-tests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let board = NSPasteboard(name: .init(suite))
+        defer {
+            board.releaseGlobally()
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let store = try HistoryStore(directory: directory)
+        let first = try await store.record("synthetic keep")
+        let second = try await store.record("synthetic delete")
+        _ = try await store.setPinned(id: first.id, pinned: true)
+        _ = try await store.setPinned(id: second.id, pinned: true)
+        await store.close()
+        board.clearContents()
+        board.setString("synthetic current clipboard", forType: .string)
+        let session = HistorySession(directory: directory, defaults: defaults, pasteboard: board)
+        await session.open()
+        let selected = try XCTUnwrap(session.clips.first)
+        XCTAssertEqual(selected.id, second.id)
+        await session.deleteClip(selected)
+        XCTAssertEqual(session.clips.map(\.id), [first.id])
+        XCTAssertTrue(session.clips.first?.isPinned ?? false)
+        XCTAssertEqual(board.string(forType: .string), "synthetic current clipboard")
+        await session.close()
+    }
+
     func testCorruptStorageIsKeptAndCannotEnableCapture() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("copiva-session-tests-\(UUID().uuidString)")

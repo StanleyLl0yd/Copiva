@@ -235,6 +235,21 @@ public final class HistorySession {
         }
     }
 
+    /// The caller must obtain explicit confirmation, including for pinned copies.
+    public func deleteClip(_ clip: TextClip) async {
+        guard hasCurrentResults, !isBusy, clips.contains(clip), let store else { return }
+        isBusy = true
+        defer { isBusy = false }
+        do {
+            let removed = try await store.remove(id: clip.id)
+            pinnedPage = 0
+            await reload()
+            notice = removed ? "Selected copy deleted." : "That copy is no longer available."
+        } catch {
+            errorMessage = "The selected copy could not be deleted. No automatic reset was attempted."
+        }
+    }
+
     public func changeLimit(_ limit: Int) async {
         guard !isBusy, let store else { return }
         isBusy = true

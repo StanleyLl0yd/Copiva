@@ -55,6 +55,8 @@ private struct HistoryMenu: View {
     @State private var recordingShortcut = false
     @State private var askingConsent = false
     @State private var askingClear = false
+    @State private var askingDelete = false
+    @State private var deletingClip: TextClip?
     @State private var showingSettings = false
 
     var body: some View {
@@ -130,6 +132,11 @@ private struct HistoryMenu: View {
                                     Task { await session.togglePin(clip) }
                                 }
                                 .disabled(!session.hasCurrentResults || session.isBusy)
+                                Button("Delete…", role: .destructive) {
+                                    deletingClip = clip
+                                    askingDelete = true
+                                }
+                                .disabled(!session.hasCurrentResults || session.isBusy)
                             }
                         }
                     }
@@ -191,6 +198,17 @@ private struct HistoryMenu: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Supported text, RTF, HTML, images and local file references (not file contents) will be stored on this Mac without encryption. Copiva skips recognized confidential markers, but cannot identify every password or secret. macOS may also ask to allow clipboard access. You can pause recording, exclude apps, or clear ordinary history in settings.")
+        }
+        .alert("Delete selected copy?", isPresented: $askingDelete, presenting: deletingClip) { clip in
+            Button("Delete", role: .destructive) {
+                deletingClip = nil
+                Task { await session.deleteClip(clip) }
+            }
+            Button("Cancel", role: .cancel) { deletingClip = nil }
+        } message: { clip in
+            Text(clip.isPinned
+                 ? "This removes the pinned copy from Copiva. Your clipboard is not changed. Backups may retain older data."
+                 : "This removes the selected copy from Copiva. Your clipboard is not changed. Backups may retain older data.")
         }
         .alert("Clear ordinary history?", isPresented: $askingClear) {
             Button("Clear history", role: .destructive) {
