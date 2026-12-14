@@ -665,6 +665,26 @@ final class HistoryStoreTests: XCTestCase {
         await reopened.close()
     }
 
+    func testOversizedStoredBlobFailsWithoutReset() async throws {
+        let directory = location()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try HistoryStore(directory: directory)
+        let clip = try await store.record("synthetic keep")
+        await store.close()
+        try sql("UPDATE clips SET payload = zeroblob(10 * 1024 * 1024)", in: directory)
+        let path = directory.appendingPathComponent("history.sqlite3")
+        let before = try Data(contentsOf: path)
+        let reopened = try HistoryStore(directory: directory)
+        do {
+            _ = try await reopened.payload(for: clip)
+            XCTFail("An oversized stored payload must not be copied")
+        } catch {
+            XCTAssertTrue(error is HistoryError)
+        }
+        await reopened.close()
+        XCTAssertEqual(try Data(contentsOf: path), before)
+    }
+
     func testAncestorAliasIsAcceptedAndDanglingDatabaseLinkIsRejected() async throws {
         let directory = location().resolvingSymlinksInPath()
         defer { try? FileManager.default.removeItem(at: directory) }

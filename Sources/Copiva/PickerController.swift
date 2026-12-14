@@ -1,7 +1,6 @@
 import AppKit
 import CopivaCore
 import CopivaMac
-import ImageIO
 import Observation
 import SwiftUI
 
@@ -110,7 +109,9 @@ final class PickerController: NSObject, NSWindowDelegate {
             let outcome = await paste.paste(
                 selected, dismiss: { self.dismissForAction() },
                 copy: { _ in
-                    guard !self.session.isBusy,
+                    guard self.presentationGeneration == presentation,
+                          self.session.hasCurrentResults, self.session.clips.contains(selected),
+                          !self.session.isBusy,
                           self.session.copy(payload, plainText: action == .plainText,
                                             expectedChangeCount: revision) else { return nil }
                     return self.session.lastCopyChangeCount
@@ -181,26 +182,7 @@ private struct HistoryPicker: View {
         catch { return }
         guard let payload = await session.loadPayload(selectedClip, reportFailure: false),
               !Task.isCancelled, state.selection.selectedID == selectedClip.id else { return }
-        let representations = payload.items.first ?? []
-        guard let data = (representations.first { $0.format == .png }
-                          ?? representations.first { $0.format == .tiff })?.data,
-              let source = CGImageSourceCreateWithData(data as CFData,
-                  [kCGImageSourceShouldCache: false] as CFDictionary),
-              let sourceType = CGImageSourceGetType(source),
-              ["public.png", "public.tiff"].contains(sourceType as String),
-              CGImageSourceGetCount(source) > 0,
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
-              let width = (properties[kCGImagePropertyPixelWidth as String] as? NSNumber)?.intValue,
-              let height = (properties[kCGImagePropertyPixelHeight as String] as? NSNumber)?.intValue,
-              width > 0, height > 0, width <= 8192, height <= 8192,
-              width * height <= 16_000_000,
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                  kCGImageSourceCreateThumbnailFromImageAlways: true,
-                  kCGImageSourceCreateThumbnailWithTransform: true,
-                  kCGImageSourceThumbnailMaxPixelSize: 128,
-                  kCGImageSourceShouldCacheImmediately: true
-              ] as CFDictionary) else { return }
-        thumbnail = NSImage(cgImage: image, size: NSSize(width: CGFloat(image.width), height: CGFloat(image.height)))
+        thumbnail = ClipImagePreview.thumbnail(for: payload)
     }
 
     var body: some View {

@@ -195,7 +195,7 @@ public actor HistoryStore {
                                         encoding: .utf8) else {
                     throw HistoryError.invalidText
                 }
-                let pinned = sqlite3_column_int(statement, 3)
+                let pinned = sqlite3_column_int64(statement, 3)
                 guard sqlite3_column_type(statement, 3) == SQLITE_INTEGER,
                       pinned == 0 || pinned == 1 else {
                     throw HistoryError.unrecognizedDatabase
@@ -315,6 +315,8 @@ private final class HistoryConnection {
         }
         handle = database
         sqlite3_busy_timeout(database, 5_000)
+        // Limit SQLite's own materialization of malformed oversized rows.
+        sqlite3_limit(database, SQLITE_LIMIT_LENGTH, 9 * 1024 * 1024)
     }
 
     deinit {
