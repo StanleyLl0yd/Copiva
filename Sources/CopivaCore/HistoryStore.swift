@@ -10,6 +10,7 @@ public struct TextClip: Identifiable, Equatable, Sendable {
     public let id: Int64
     public let text: String
     public let copiedAt: Date
+    public var isPinned = false
 }
 
 public enum HistoryError: Error, Equatable, Sendable {
@@ -104,8 +105,9 @@ public actor HistoryStore {
     }
 
     /// Searches word prefixes, treating user text as words rather than FTS operators.
-    public func search(_ query: String = "", limit: Int = 100) throws -> [TextClip] {
-        guard (1...Self.maximumResultCount).contains(limit) else {
+    public func search(_ query: String = "", limit: Int = 100,
+                       pinned: Bool? = nil, offset: Int = 0) throws -> [TextClip] {
+        guard (1...Self.maximumResultCount).contains(limit), offset >= 0 else {
             throw HistoryError.invalidLimit
         }
         guard query.utf8.count <= 512 else { throw HistoryError.invalidQuery }
@@ -115,13 +117,18 @@ public actor HistoryStore {
             return []
         }
         let hasQuery = !words.isEmpty
+        let scope = pinned.map { $0 ? "clips.pinned = 1" : "clips.pinned = 0" } ?? "1"
         let sql = hasQuery
             ? """
-              SELECT clips.id, clips.text, clips.copied_at FROM clips
+              SELECT clips.id, clips.text, clips.copied_at, clips.pinned FROM clips
               JOIN clips_fts ON clips_fts.rowid = clips.id
-              WHERE clips_fts MATCH ? ORDER BY clips.id DESC LIMIT ?
+              WHERE clips_fts MATCH ? AND \(scope)
+              ORDER BY clips.pinned DESC, clips.id DESC LIMIT ? OFFSET ?
               """
-            : "SELECT id, text, copied_at FROM clips ORDER BY id DESC LIMIT ?"
+            : """
+              SELECT id, text, copied_at, pinned FROM clips WHERE \(scope)
+              ORDER BY pinned DESC, id DESC LIMIT ? OFFSET ?
+              """
         return try connection.statement(sql) { statement, _ in
             if hasQuery {
                 let literal = words.map { "\"\($0)\"*" }.joined(separator: " AND ")
@@ -129,6 +136,8 @@ public actor HistoryStore {
             }
             try HistoryConnection.check(sqlite3_bind_int(
                 statement, hasQuery ? 2 : 1, Int32(limit)))
+            try HistoryConnection.check(sqlite3_bind_int64(
+                statement, hasQuery ? 3 : 2, Int64(offset)))
             var clips: [TextClip] = []
             while true {
                 let result = sqlite3_step(statement)
@@ -154,10 +163,32 @@ public actor HistoryStore {
                                         encoding: .utf8) else {
                     throw HistoryError.invalidText
                 }
+                let pinned = sqlite3_column_int(statement, 3)
+                guard sqlite3_column_type(statement, 3) == SQLITE_INTEGER,
+                      pinned == 0 || pinned == 1 else {
+                    throw HistoryError.unrecognizedDatabase
+                }
                 clips.append(TextClip(
                     id: id, text: text,
-                    copiedAt: Date(timeIntervalSince1970: timestamp)))
+                    copiedAt: Date(timeIntervalSince1970: timestamp), isPinned: pinned == 1))
             }
+        }
+    }
+
+    @discardableResult
+    public func setPinned(id: Int64, pinned: Bool) throws -> Bool {
+        try connection.transaction {
+            let changed = try connection.statement(
+                "UPDATE clips SET pinned = ? WHERE id = ? AND pinned != ?") { statement, database in
+                let value: Int32 = pinned ? 1 : 0
+                try HistoryConnection.check(sqlite3_bind_int(statement, 1, value))
+                try HistoryConnection.check(sqlite3_bind_int64(statement, 2, id))
+                try HistoryConnection.check(sqlite3_bind_int(statement, 3, value))
+                try HistoryConnection.check(sqlite3_step(statement), expecting: SQLITE_DONE)
+                return sqlite3_changes(database) > 0
+            }
+            if changed && !pinned { try connection.prune(to: historyLimit) }
+            return changed
         }
     }
 
@@ -182,7 +213,7 @@ public actor HistoryStore {
 
     public func clearOrdinaryHistory() throws {
         try connection.transaction {
-            try connection.statement("DELETE FROM clips") { statement, _ in
+            try connection.statement("DELETE FROM clips WHERE pinned = 0") { statement, _ in
                 try HistoryConnection.check(sqlite3_step(statement), expecting: SQLITE_DONE)
             }
         }
@@ -268,8 +299,8 @@ private final class HistoryConnection {
 
     func prune(to limit: Int) throws {
         try statement("""
-            DELETE FROM clips WHERE id NOT IN (
-                SELECT id FROM clips ORDER BY id DESC LIMIT ?)
+            DELETE FROM clips WHERE pinned = 0 AND id NOT IN (
+                SELECT id FROM clips WHERE pinned = 0 ORDER BY id DESC LIMIT ?)
             """) { statement, _ in
             try Self.check(sqlite3_bind_int(statement, 1, Int32(limit)))
             try Self.check(sqlite3_step(statement), expecting: SQLITE_DONE)
@@ -278,7 +309,7 @@ private final class HistoryConnection {
 
     func initializeSchema() throws {
         let version = try integer("PRAGMA user_version")
-        guard version == 0 || version == 1 else {
+        guard (0...2).contains(version) else {
             throw HistoryError.unsupportedSchema(version)
         }
         let application = try integer("PRAGMA application_id")
@@ -298,6 +329,9 @@ private final class HistoryConnection {
             guard objects == 4 else { throw HistoryError.unrecognizedDatabase }
             try statement("SELECT id, text, copied_at FROM clips LIMIT 0") { _, _ in }
             try statement("SELECT rowid FROM clips_fts LIMIT 0") { _, _ in }
+            if version == 2 {
+                try statement("SELECT pinned FROM clips LIMIT 0") { _, _ in }
+            }
         }
         let mode = try statement("PRAGMA journal_mode=WAL") { statement, _ in
             try Self.check(sqlite3_step(statement), expecting: SQLITE_ROW)
@@ -312,8 +346,10 @@ private final class HistoryConnection {
                     CREATE TABLE clips (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
                         text TEXT NOT NULL,
-                        copied_at REAL NOT NULL
+                        copied_at REAL NOT NULL,
+                        pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0, 1))
                     );
+                    CREATE INDEX clips_pinned_id ON clips(pinned, id);
                     CREATE VIRTUAL TABLE clips_fts USING fts5(
                         text, content='clips', content_rowid='id',
                         tokenize='unicode61 remove_diacritics 2'
@@ -326,7 +362,19 @@ private final class HistoryConnection {
                             VALUES ('delete', old.id, old.text);
                     END;
                     PRAGMA application_id = 1129338433;
-                    PRAGMA user_version = 1;
+                    PRAGMA user_version = 2;
+                    """)
+            }
+        } else if version == 1 {
+            try transaction {
+                let current = try integer("PRAGMA user_version")
+                if current == 2 { return }
+                guard current == 1 else { throw HistoryError.unsupportedSchema(current) }
+                try execute("""
+                    ALTER TABLE clips ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0
+                        CHECK(pinned IN (0, 1));
+                    CREATE INDEX clips_pinned_id ON clips(pinned, id);
+                    PRAGMA user_version = 2;
                     """)
             }
         }

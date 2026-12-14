@@ -181,11 +181,11 @@ final class HistoryStoreTests: XCTestCase {
         let store = try HistoryStore(directory: directory)
         _ = try await store.record("keep this history")
         await store.close()
-        try sql("PRAGMA user_version = 2", in: directory)
+        try sql("PRAGMA user_version = 3", in: directory)
         let path = directory.appendingPathComponent("history.sqlite3")
         let before = try Data(contentsOf: path)
         XCTAssertThrowsError(try HistoryStore(directory: directory)) {
-            XCTAssertEqual($0 as? HistoryError, .unsupportedSchema(2))
+            XCTAssertEqual($0 as? HistoryError, .unsupportedSchema(3))
         }
         XCTAssertEqual(try Data(contentsOf: path), before)
     }
@@ -407,6 +407,121 @@ final class HistoryStoreTests: XCTestCase {
         XCTAssertEqual(committedMatches, rows)
         XCTAssertTrue(originalMatches.isEmpty)
         await recovered.close()
+    }
+
+    func testPinsSurviveRetentionClearAndReopen() async throws {
+        let directory = location()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try HistoryStore(directory: directory, limit: 1)
+        let first = try await store.record("synthetic pinned original")
+        let pinned = try await store.setPinned(id: first.id, pinned: true)
+        XCTAssertTrue(pinned)
+        let second = try await store.record("synthetic ordinary")
+        let results = try await store.search("synthetic")
+        XCTAssertEqual(results.map(\.id), [first.id, second.id])
+        XCTAssertEqual(results.map(\.isPinned), [true, false])
+        try await store.setLimit(1)
+        try await store.clearOrdinaryHistory()
+        await store.close()
+
+        let reopened = try HistoryStore(directory: directory, limit: 1)
+        let saved = try await reopened.search("pinned", pinned: true)
+        XCTAssertEqual(saved.map(\.id), [first.id])
+        XCTAssertEqual(saved.first?.text, first.text)
+        XCTAssertEqual(saved.first?.copiedAt, first.copiedAt)
+        XCTAssertEqual(saved.first?.isPinned, true)
+        let ordinary = try await reopened.search(pinned: false)
+        XCTAssertTrue(ordinary.isEmpty)
+        let unpinned = try await reopened.setPinned(id: first.id, pinned: false)
+        XCTAssertTrue(unpinned)
+        try await reopened.clearOrdinaryHistory()
+        let empty = try await reopened.search()
+        XCTAssertTrue(empty.isEmpty)
+        await reopened.close()
+    }
+
+    func testPinPagingAndExplicitRemoval() async throws {
+        let directory = location()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try HistoryStore(directory: directory, limit: 1)
+        let first = try await store.record("synthetic shared word")
+        _ = try await store.setPinned(id: first.id, pinned: true)
+        let second = try await store.record("synthetic shared word")
+        _ = try await store.setPinned(id: second.id, pinned: true)
+        let third = try await store.record("synthetic shared word")
+        let page1 = try await store.search("shared", limit: 1, pinned: true)
+        let page2 = try await store.search("shared", limit: 1, pinned: true, offset: 1)
+        let ordinary = try await store.search("shared", pinned: false)
+        XCTAssertEqual(page1.map(\.id), [second.id])
+        XCTAssertEqual(page2.map(\.id), [first.id])
+        XCTAssertEqual(ordinary.map(\.id), [third.id])
+        let removed = try await store.remove(id: first.id)
+        XCTAssertTrue(removed)
+        let remaining = try await store.search(pinned: true)
+        XCTAssertEqual(remaining.map(\.id), [second.id])
+        await store.close()
+    }
+
+    func testSchemaOneMigrationPreservesIDsTextAndSearch() async throws {
+        let directory = location()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try sql("""
+            CREATE TABLE clips(id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, copied_at REAL NOT NULL);
+            CREATE VIRTUAL TABLE clips_fts USING fts5(text, content='clips', content_rowid='id',
+                tokenize='unicode61 remove_diacritics 2');
+            CREATE TRIGGER clips_insert AFTER INSERT ON clips BEGIN
+                INSERT INTO clips_fts(rowid, text) VALUES (new.id, new.text);
+            END;
+            CREATE TRIGGER clips_delete AFTER DELETE ON clips BEGIN
+                INSERT INTO clips_fts(clips_fts, rowid, text) VALUES ('delete', old.id, old.text);
+            END;
+            PRAGMA application_id = 1129338433;
+            PRAGMA user_version = 1;
+            INSERT INTO clips(id, text, copied_at) VALUES (42, 'synthetic migrated café', 1234);
+            """, in: directory)
+        let store = try HistoryStore(directory: directory, limit: 1)
+        let rows = try await store.search("cafe")
+        XCTAssertEqual(rows.map(\.id), [42])
+        XCTAssertEqual(rows.first?.text, "synthetic migrated café")
+        XCTAssertEqual(rows.first?.copiedAt, Date(timeIntervalSince1970: 1234))
+        XCTAssertEqual(rows.first?.isPinned, false)
+        _ = try await store.setPinned(id: 42, pinned: true)
+        let next = try await store.record("synthetic next")
+        XCTAssertGreaterThan(next.id, 42)
+        await store.close()
+        let reopened = try HistoryStore(directory: directory)
+        let saved = try await reopened.search("cafe", pinned: true)
+        XCTAssertEqual(saved.map(\.id), [42])
+        await reopened.close()
+    }
+
+    func testUnpinAndFailedPruneAreAtomic() async throws {
+        let directory = location()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try HistoryStore(directory: directory, limit: 1)
+        let first = try await store.record("synthetic first")
+        _ = try await store.setPinned(id: first.id, pinned: true)
+        _ = try await store.record("synthetic newer")
+        try sql("""
+            CREATE TRIGGER reject_unpin_prune BEFORE DELETE ON clips
+            WHEN old.id = \(first.id) BEGIN
+                SELECT RAISE(FAIL, 'synthetic prune failure');
+            END;
+            """, in: directory)
+        do {
+            _ = try await store.setPinned(id: first.id, pinned: false)
+            XCTFail("Unpin must roll back when pruning fails")
+        } catch {
+            XCTAssertEqual(error as? HistoryError, .database(SQLITE_CONSTRAINT))
+        }
+        let saved = try await store.search(pinned: true)
+        XCTAssertEqual(saved.map(\.id), [first.id])
+        try sql("DROP TRIGGER reject_unpin_prune", in: directory)
+        _ = try await store.setPinned(id: first.id, pinned: false)
+        let remaining = try await store.search("first")
+        XCTAssertTrue(remaining.isEmpty)
+        await store.close()
     }
 
     func testAncestorAliasIsAcceptedAndDanglingDatabaseLinkIsRejected() async throws {

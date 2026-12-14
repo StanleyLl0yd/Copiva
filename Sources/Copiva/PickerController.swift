@@ -171,6 +171,10 @@ private struct HistoryPicker: View {
                                 .foregroundStyle(.secondary).padding()
                         }
                         ForEach(session.clips) { clip in
+                            if clip.id == session.clips.first(where: { $0.isPinned == clip.isPinned })?.id {
+                                Text(clip.isPinned ? "Pinned" : "History")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
                             Button {
                                 state.selection.select(clip.id)
                             } label: {
@@ -195,6 +199,16 @@ private struct HistoryPicker: View {
                 }
             }
             .frame(maxHeight: .infinity)
+            if session.pinnedPage > 0 || session.hasMorePinned {
+                HStack {
+                    Button("Previous pins") { session.changePinnedPage(by: -1) }
+                        .disabled(session.pinnedPage == 0)
+                    Spacer()
+                    Button("More pins") { session.changePinnedPage(by: 1) }
+                        .disabled(!session.hasMorePinned)
+                }
+                .disabled(state.isBusy || session.isBusy || !session.isReady)
+            }
             if let error = session.errorMessage {
                 Text(error).font(.caption).foregroundStyle(.red)
             }
@@ -202,6 +216,12 @@ private struct HistoryPicker: View {
                 Text(message).font(.caption).foregroundStyle(.secondary)
             }
             HStack {
+                if let clip = session.clips.first(where: { $0.id == state.selection.selectedID }) {
+                    Button(clip.isPinned ? "Unpin" : "Pin") {
+                        Task { await session.togglePin(clip) }
+                    }
+                    .help(clip.isPinned ? "Unpin; ordinary history limits apply" : "Keep this copy indefinitely")
+                }
                 Button("Copy · ⌘↩", action: onCopy)
                 Spacer()
                 Button("Paste · ↩", action: onPaste)

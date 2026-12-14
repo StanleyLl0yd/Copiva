@@ -5,6 +5,9 @@ import Observation
 @MainActor @Observable
 public final class HistorySession {
     public private(set) var clips: [TextClip] = []
+    public private(set) var pinnedPage = 0
+    public private(set) var hasMorePinned = false
+    private static let pinnedPageSize = 100
     public private(set) var isReady = false
     public private(set) var isBusy = false
     public private(set) var isRecording = false
@@ -107,6 +110,19 @@ public final class HistorySession {
     }
 
     public func search() {
+        pinnedPage = 0
+        scheduleSearch()
+    }
+
+    public func changePinnedPage(by delta: Int) {
+        guard isReady, !isBusy,
+              (delta == -1 && pinnedPage > 0) || (delta == 1 && hasMorePinned) else { return }
+        pinnedPage += delta
+        hasMorePinned = false
+        scheduleSearch()
+    }
+
+    private func scheduleSearch() {
         searchTask?.cancel()
         searchTask = Task { @MainActor [weak self] in
             do { try await Task.sleep(for: .milliseconds(150)) }
@@ -121,14 +137,19 @@ public final class HistorySession {
         let generation = reloadGeneration
         let expectedQuery = query
         do {
-            let results = try await store.search(expectedQuery)
+            let page = pinnedPage
+            let pinned = try await store.search(expectedQuery, limit: Self.pinnedPageSize + 1,
+                                                pinned: true, offset: page * Self.pinnedPageSize)
+            let ordinary = try await store.search(expectedQuery, pinned: false)
             guard !Task.isCancelled, isReady, reloadGeneration == generation,
-                  query == expectedQuery else { return }
-            clips = results
+                  query == expectedQuery, pinnedPage == page else { return }
+            clips = Array(pinned.prefix(Self.pinnedPageSize)) + ordinary
+            hasMorePinned = pinned.count > Self.pinnedPageSize
         } catch {
             guard !Task.isCancelled, isReady, reloadGeneration == generation,
                   query == expectedQuery else { return }
             clips = []
+            hasMorePinned = false
             if error as? HistoryError == .invalidQuery {
                 errorMessage = "Keep the search under 512 bytes and 32 words."
             } else {
@@ -145,6 +166,24 @@ public final class HistorySession {
         lastCopyChangeCount = monitor.lastWriteChangeCount
         notice = copied ? "Copied. Use Command-V in the destination app." : "Copy failed. Try again."
         return copied
+    }
+
+    public func togglePin(_ clip: TextClip) async {
+        guard isReady, !isBusy, let store else { return }
+        isBusy = true
+        defer { isBusy = false }
+        do {
+            let changed = try await store.setPinned(id: clip.id, pinned: !clip.isPinned)
+            pinnedPage = 0
+            await reload()
+            if changed {
+                notice = clip.isPinned
+                    ? "Unpinned. Ordinary history limits apply."
+                    : "Pinned. Ordinary cleanup will keep this copy."
+            }
+        } catch {
+            errorMessage = "The pin could not be changed. Existing history has been kept."
+        }
     }
 
     public func changeLimit(_ limit: Int) async {
@@ -169,7 +208,7 @@ public final class HistorySession {
         do {
             try await store.clearOrdinaryHistory()
             await reload()
-            notice = "History cleared."
+            notice = "Ordinary history cleared. Pinned copies kept."
         } catch {
             errorMessage = "History could not be cleared. No automatic reset was attempted."
         }

@@ -107,6 +107,10 @@ private struct HistoryMenu: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 4) {
                         ForEach(session.clips) { clip in
+                            if clip.id == session.clips.first(where: { $0.isPinned == clip.isPinned })?.id {
+                                Text(clip.isPinned ? "Pinned" : "History")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
                             Button {
                                 session.copy(clip)
                             } label: {
@@ -120,10 +124,26 @@ private struct HistoryMenu: View {
                             }
                             .buttonStyle(.plain)
                             .help("Copy this item to the clipboard")
+                            .contextMenu {
+                                Button(clip.isPinned ? "Unpin (history limits apply)" : "Pin") {
+                                    Task { await session.togglePin(clip) }
+                                }
+                                .disabled(!session.isReady || session.isBusy)
+                            }
                         }
                     }
                 }
                 .frame(height: 260)
+            }
+            if session.pinnedPage > 0 || session.hasMorePinned {
+                HStack {
+                    Button("Previous pins") { session.changePinnedPage(by: -1) }
+                        .disabled(session.pinnedPage == 0)
+                    Spacer()
+                    Button("More pins") { session.changePinnedPage(by: 1) }
+                        .disabled(!session.hasMorePinned)
+                }
+                .disabled(session.isBusy || !session.isReady)
             }
             if showingSettings {
                 Divider()
@@ -155,7 +175,7 @@ private struct HistoryMenu: View {
                     .textFieldStyle(.roundedBorder)
                 Text("Exclusions use the app in front when a copy is observed. Confidential markers are skipped, but unmarked secrets can still be saved.")
                     .font(.caption).foregroundStyle(.secondary)
-                Button("Clear saved history…", role: .destructive) { askingClear = true }
+                Button("Clear ordinary history…", role: .destructive) { askingClear = true }
                     .disabled(!session.isReady || session.isBusy)
             }
             if let notice = session.notice {
@@ -171,13 +191,13 @@ private struct HistoryMenu: View {
         } message: {
             Text("New text copies will be stored locally, without encryption. Copiva skips recognized confidential markers, but cannot identify every password or secret. macOS may also ask to allow clipboard access. You can pause recording, exclude apps, or clear history in settings.")
         }
-        .alert("Clear all saved history?", isPresented: $askingClear) {
+        .alert("Clear ordinary history?", isPresented: $askingClear) {
             Button("Clear history", role: .destructive) {
                 Task { await session.clearHistory() }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This removes saved text copies from Copiva. It does not change your current clipboard. Filesystem backups may retain older data.")
+            Text("This removes ordinary saved copies from Copiva. Pinned copies and your current clipboard are kept. Filesystem backups may retain older data.")
         }
     }
 }
