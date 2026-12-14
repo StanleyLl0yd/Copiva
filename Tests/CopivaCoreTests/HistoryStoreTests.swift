@@ -580,9 +580,89 @@ final class HistoryStoreTests: XCTestCase {
             .init(format: .html, data: Data(repeating: 1, count: 1024 * 1024 + 1))
         ]]))
         XCTAssertThrowsError(try ClipPayload(items: [[
-            .init(format: .png, data: Data(repeating: 1, count: ClipPayload.maximumBytes)),
-            .init(format: .tiff, data: Data([1]))
+            .init(format: .png, data: Data([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+                + Data(repeating: 1, count: ClipPayload.maximumBytes - 8)),
+            .init(format: .tiff, data: Data([0x49, 0x49, 0x2a, 0]))
         ]]))
+    }
+
+    func testByteRetentionKeepsPinnedCopiesAndRejectsOversizeNewCopy() async throws {
+        let directory = location()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try HistoryStore(directory: directory, limit: 10, ordinaryByteLimit: 20)
+        let first = try await store.record("synthetic 1")
+        _ = try await store.setPinned(id: first.id, pinned: true)
+        let second = try await store.record("synthetic 2")
+        let third = try await store.record("synthetic 3")
+        let remaining = try await store.search()
+        XCTAssertEqual(remaining.map(\.id), [first.id, third.id])
+        do {
+            _ = try await store.payload(for: second)
+            XCTFail("Byte retention must remove the older ordinary clip")
+        } catch {
+            XCTAssertEqual(error as? HistoryError, .clipUnavailable)
+        }
+        do {
+            _ = try await store.record(String(repeating: "x", count: 21))
+            XCTFail("An individually oversize copy must not evict prior history")
+        } catch {
+            XCTAssertEqual(error as? HistoryError, .invalidPayload)
+        }
+        let unchanged = try await store.search()
+        XCTAssertEqual(unchanged, remaining)
+        await store.close()
+    }
+
+    func testSchemaTwoMigrationPreservesExistingPinAndText() async throws {
+        let directory = location()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try sql("""
+            CREATE TABLE clips(id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, copied_at REAL NOT NULL,
+                pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0, 1)));
+            CREATE INDEX clips_pinned_id ON clips(pinned, id);
+            CREATE VIRTUAL TABLE clips_fts USING fts5(text, content='clips', content_rowid='id',
+                tokenize='unicode61 remove_diacritics 2');
+            CREATE TRIGGER clips_insert AFTER INSERT ON clips BEGIN
+                INSERT INTO clips_fts(rowid, text) VALUES (new.id, new.text);
+            END;
+            CREATE TRIGGER clips_delete AFTER DELETE ON clips BEGIN
+                INSERT INTO clips_fts(clips_fts, rowid, text) VALUES ('delete', old.id, old.text);
+            END;
+            PRAGMA application_id = 1129338433;
+            PRAGMA user_version = 2;
+            INSERT INTO clips(id, text, copied_at, pinned) VALUES (42, 'synthetic pin', 1234, 1);
+            """, in: directory)
+        let store = try HistoryStore(directory: directory, limit: 1)
+        let rows = try await store.search("pin", pinned: true)
+        let first = try XCTUnwrap(rows.first)
+        XCTAssertEqual(first.id, 42)
+        XCTAssertTrue(first.isPinned)
+        let payload = try await store.payload(for: first)
+        XCTAssertEqual(payload.plainText, "synthetic pin")
+        _ = try await store.record("ordinary")
+        try await store.clearOrdinaryHistory()
+        let saved = try await store.search()
+        XCTAssertEqual(saved, [first])
+        await store.close()
+    }
+
+    func testImageBytesAreStoredWithoutIncludingMediaInSearchRows() async throws {
+        let directory = location()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let png = try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aL5sAAAAASUVORK5CYII="))
+        let image = try ClipPayload(items: [[.init(format: .png, data: png)]])
+        let store = try HistoryStore(directory: directory)
+        let clip = try await store.record(image)
+        XCTAssertEqual(clip.kind, .image)
+        XCTAssertEqual(clip.text, "Image")
+        let matches = try await store.search("image")
+        XCTAssertEqual(matches, [clip])
+        await store.close()
+        let reopened = try HistoryStore(directory: directory)
+        let restored = try await reopened.payload(for: clip)
+        XCTAssertEqual(restored, image)
+        await reopened.close()
     }
 
     func testAncestorAliasIsAcceptedAndDanglingDatabaseLinkIsRejected() async throws {

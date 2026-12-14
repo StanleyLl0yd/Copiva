@@ -45,10 +45,13 @@ public actor HistoryStore {
     public static let maximumOrdinaryBytes = 256 * 1024 * 1024
 
     private let connection: HistoryConnection
+    private let ordinaryByteLimit: Int
     public private(set) var historyLimit: Int
 
-    public init(directory: URL, limit: Int = 500) throws {
-        guard (1...Self.maximumHistoryCount).contains(limit) else {
+    public init(directory: URL, limit: Int = 500,
+                ordinaryByteLimit: Int = HistoryStore.maximumOrdinaryBytes) throws {
+        guard (1...Self.maximumHistoryCount).contains(limit),
+              (1...Self.maximumOrdinaryBytes).contains(ordinaryByteLimit) else {
             throw HistoryError.invalidLimit
         }
         guard directory.isFileURL, !directory.path.utf8.contains(0) else {
@@ -92,6 +95,7 @@ public actor HistoryStore {
         try connection.initializeSchema()
         self.connection = connection
         self.historyLimit = limit
+        self.ordinaryByteLimit = ordinaryByteLimit
     }
 
     public func record(_ text: String, copiedAt: Date = Date()) throws -> TextClip {
@@ -103,10 +107,13 @@ public actor HistoryStore {
         guard !text.isEmpty, text.utf8.count <= Self.maximumTextBytes else {
             throw HistoryError.invalidText
         }
-        let encoded = try payload.isPlainTextOnly ? nil : payload.encoded()
         let timestamp = copiedAt.timeIntervalSince1970
         guard timestamp.isFinite else {
             throw HistoryError.invalidTimestamp
+        }
+        let encoded: Data? = try payload.isPlainTextOnly ? nil : payload.encoded()
+        guard text.utf8.count + (encoded?.count ?? 0) <= ordinaryByteLimit else {
+            throw HistoryError.invalidPayload
         }
         return try connection.transaction {
             let id = try connection.statement(
@@ -123,7 +130,7 @@ public actor HistoryStore {
                 try HistoryConnection.check(sqlite3_step(statement), expecting: SQLITE_DONE)
                 return sqlite3_last_insert_rowid(database)
             }
-            try connection.prune(to: historyLimit)
+            try connection.prune(to: historyLimit, bytes: ordinaryByteLimit)
             return TextClip(id: id, text: text, copiedAt: Date(timeIntervalSince1970: timestamp),
                             kind: payload.kind)
         }
@@ -258,7 +265,7 @@ public actor HistoryStore {
                 try HistoryConnection.check(sqlite3_step(statement), expecting: SQLITE_DONE)
                 return sqlite3_changes(database) > 0
             }
-            if changed && !pinned { try connection.prune(to: historyLimit) }
+            if changed && !pinned { try connection.prune(to: historyLimit, bytes: ordinaryByteLimit) }
             return changed
         }
     }
@@ -267,7 +274,7 @@ public actor HistoryStore {
         guard (1...Self.maximumHistoryCount).contains(limit) else {
             throw HistoryError.invalidLimit
         }
-        try connection.transaction { try connection.prune(to: limit) }
+        try connection.transaction { try connection.prune(to: limit, bytes: ordinaryByteLimit) }
         historyLimit = limit
     }
 
@@ -376,7 +383,7 @@ private final class HistoryConnection {
         }
     }
 
-    func prune(to limit: Int) throws {
+    func prune(to limit: Int, bytes: Int) throws {
         try statement("""
             DELETE FROM clips WHERE pinned = 0 AND id NOT IN (
                 SELECT id FROM (
@@ -386,7 +393,7 @@ private final class HistoryConnection {
                 ) WHERE bytes <= ?)
             """) { statement, _ in
             try Self.check(sqlite3_bind_int(statement, 1, Int32(limit)))
-            try Self.check(sqlite3_bind_int64(statement, 2, Int64(HistoryStore.maximumOrdinaryBytes)))
+            try Self.check(sqlite3_bind_int64(statement, 2, Int64(bytes)))
             try Self.check(sqlite3_step(statement), expecting: SQLITE_DONE)
         }
     }

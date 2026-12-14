@@ -63,6 +63,17 @@ public struct ClipPayload: Equatable, Sendable {
                 guard size <= representation.format.maximumBytes else {
                     throw HistoryError.invalidPayload
                 }
+                switch representation.format {
+                case .png:
+                    guard representation.data.starts(with: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+                    else { throw HistoryError.invalidPayload }
+                case .tiff:
+                    let signatures: [[UInt8]] = [[0x49, 0x49, 0x2a, 0], [0x4d, 0x4d, 0, 0x2a],
+                                                 [0x49, 0x49, 0x2b, 0], [0x4d, 0x4d, 0, 0x2b]]
+                    guard signatures.contains(where: { representation.data.starts(with: $0) })
+                    else { throw HistoryError.invalidPayload }
+                default: break
+                }
                 total += size
                 guard total <= Self.maximumBytes else { throw HistoryError.invalidPayload }
             }
@@ -73,7 +84,7 @@ public struct ClipPayload: Equatable, Sendable {
                 guard item.count == 1, let representation = item.first,
                       representation.format == .fileURL,
                       let raw = String(data: representation.data, encoding: .utf8),
-                      !raw.utf8.contains(0), let url = URL(string: raw),
+                      !raw.utf8.contains(0), let url = URL(string: raw, encodingInvalidCharacters: false),
                       url.isFileURL, url.path.hasPrefix("/"),
                       !url.path.utf8.contains(0),
                       url.user == nil, url.password == nil, url.port == nil,

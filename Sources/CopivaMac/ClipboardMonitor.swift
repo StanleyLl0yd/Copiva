@@ -96,17 +96,22 @@ public final class ClipboardMonitor {
     @discardableResult
     public func copyText(_ text: String) -> Bool {
         lastWriteChangeCount = nil
+        let revision = pasteboard.changeCount
         guard let payload = try? ClipPayload(text: text) else { return false }
-        return copyPayload(payload)
+        return copyPayload(payload, expectedChangeCount: revision)
     }
 
     /// Build every item before changing the clipboard; never open a file or interpret rich text.
     @discardableResult
-    public func copyPayload(_ payload: ClipPayload, plainText: Bool = false) -> Bool {
+    public func copyPayload(_ payload: ClipPayload, plainText: Bool = false,
+                            expectedChangeCount: Int? = nil) -> Bool {
         lastWriteChangeCount = nil
+        let revision = expectedChangeCount ?? pasteboard.changeCount
+        guard pasteboard.changeCount == revision else { return false }
         if plainText {
-            guard let text = payload.plainText else { return false }
-            return copyText(text)
+            guard let text = payload.plainText,
+                  let plain = try? ClipPayload(text: text) else { return false }
+            return copyPayload(plain, expectedChangeCount: revision)
         }
         var items: [NSPasteboardItem] = []
         for representations in payload.items {
@@ -121,6 +126,7 @@ public final class ClipboardMonitor {
             }
             items.append(item)
         }
+        guard pasteboard.changeCount == revision else { return false }
         pasteboard.clearContents()
         guard pasteboard.writeObjects(items) else { return false }
         lastWriteChangeCount = pasteboard.changeCount

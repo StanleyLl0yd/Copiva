@@ -123,13 +123,13 @@ private struct HistoryMenu: View {
                                 .padding(8).contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .disabled(!session.isReady || session.isBusy)
+                            .disabled(!session.hasCurrentResults || session.isBusy)
                             .help("Copy this item with its supported original formats")
                             .contextMenu {
                                 Button(clip.isPinned ? "Unpin (history limits apply)" : "Pin") {
                                     Task { await session.togglePin(clip) }
                                 }
-                                .disabled(!session.isReady || session.isBusy)
+                                .disabled(!session.hasCurrentResults || session.isBusy)
                             }
                         }
                     }

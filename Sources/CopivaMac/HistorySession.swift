@@ -14,6 +14,11 @@ public final class HistorySession {
     public private(set) var hasConsented: Bool
     public private(set) var historyLimit: Int
     public var query = ""
+    private var loadedQuery: String?
+    private var loadedPinnedPage: Int?
+    public var hasCurrentResults: Bool {
+        isReady && loadedQuery == query && loadedPinnedPage == pinnedPage
+    }
     public var errorMessage: String?
     public var notice: String?
     public private(set) var lastCopyChangeCount: Int?
@@ -115,11 +120,12 @@ public final class HistorySession {
 
     public func search() {
         pinnedPage = 0
+        hasMorePinned = false
         scheduleSearch()
     }
 
     public func changePinnedPage(by delta: Int) {
-        guard isReady, !isBusy,
+        guard hasCurrentResults, !isBusy,
               (delta == -1 && pinnedPage > 0) || (delta == 1 && hasMorePinned) else { return }
         pinnedPage += delta
         hasMorePinned = false
@@ -150,11 +156,15 @@ public final class HistorySession {
                   query == expectedQuery, pinnedPage == page else { return }
             clips = Array(pinned.prefix(Self.pinnedPageSize)) + ordinary
             hasMorePinned = pinned.count > Self.pinnedPageSize
+            loadedQuery = expectedQuery
+            loadedPinnedPage = page
         } catch {
             guard !Task.isCancelled, isReady, reloadGeneration == generation,
                   query == expectedQuery, pinnedPage == page else { return }
             clips = []
             hasMorePinned = false
+            loadedQuery = nil
+            loadedPinnedPage = nil
             if error as? HistoryError == .invalidQuery {
                 errorMessage = "Keep the search under 512 bytes and 32 words."
             } else {
@@ -189,7 +199,8 @@ public final class HistorySession {
             notice = "Copy cancelled because the clipboard changed or history is unavailable."
             return false
         }
-        let copied = monitor.copyPayload(payload, plainText: plainText)
+        let copied = monitor.copyPayload(payload, plainText: plainText,
+                                         expectedChangeCount: expectedChangeCount)
         lastCopyChangeCount = monitor.lastWriteChangeCount
         notice = copied ? "Copied. Use Command-V in the destination app." : "Copy failed. Try again."
         return copied
@@ -197,16 +208,17 @@ public final class HistorySession {
 
     @discardableResult
     public func copy(_ clip: TextClip) async -> Bool {
-        guard isReady, !isBusy else { return false }
+        guard hasCurrentResults, !isBusy, clips.contains(clip) else { return false }
         isBusy = true
         defer { isBusy = false }
         let revision = clipboardChangeCount
-        guard let payload = await loadPayload(clip) else { return false }
+        guard let payload = await loadPayload(clip),
+              hasCurrentResults, clips.contains(clip) else { return false }
         return copy(payload, expectedChangeCount: revision)
     }
 
     public func togglePin(_ clip: TextClip) async {
-        guard isReady, !isBusy, let store else { return }
+        guard hasCurrentResults, !isBusy, clips.contains(clip), let store else { return }
         isBusy = true
         defer { isBusy = false }
         do {

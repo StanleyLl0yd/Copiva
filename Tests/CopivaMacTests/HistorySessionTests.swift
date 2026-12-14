@@ -78,6 +78,11 @@ final class HistorySessionTests: XCTestCase {
         let session = HistorySession(directory: directory, defaults: defaults, pasteboard: board)
         await session.open()
         XCTAssertEqual(session.clips, [clip])
+        session.query = "unloaded query"
+        XCTAssertFalse(session.hasCurrentResults)
+        let staleCopy = await session.copy(clip)
+        XCTAssertFalse(staleCopy)
+        session.query = ""
         let copied = await session.copy(clip)
         XCTAssertTrue(copied)
         XCTAssertEqual(board.string(forType: .string), clip.text)

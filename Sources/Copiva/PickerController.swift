@@ -5,7 +5,7 @@ import ImageIO
 import Observation
 import SwiftUI
 
-private enum PickerAction {
+private enum PickerAction: Equatable {
     case original, plainText, copy
 }
 
@@ -88,7 +88,7 @@ final class PickerController: NSObject, NSWindowDelegate {
     }
 
     private func perform(_ action: PickerAction) {
-        guard !state.isBusy, session.isReady, !session.isBusy, let selected else { return }
+        guard !state.isBusy, session.hasCurrentResults, !session.isBusy, let selected else { return }
         if action == .plainText && selected.kind != .text {
             state.message = "Plain-text paste is available for text copies."
             return
@@ -101,7 +101,8 @@ final class PickerController: NSObject, NSWindowDelegate {
             defer { state.isBusy = false }
             guard let payload = await session.loadPayload(selected),
                   isShowing, presentationGeneration == presentation,
-                  state.selection.selectedID == selected.id, !session.isBusy else { return }
+                  state.selection.selectedID == selected.id,
+                  session.hasCurrentResults, !session.isBusy else { return }
             if action == .copy {
                 if session.copy(payload, expectedChangeCount: revision) { dismiss() }
                 return
@@ -185,6 +186,9 @@ private struct HistoryPicker: View {
                           ?? representations.first { $0.format == .tiff })?.data,
               let source = CGImageSourceCreateWithData(data as CFData,
                   [kCGImageSourceShouldCache: false] as CFDictionary),
+              let sourceType = CGImageSourceGetType(source),
+              ["public.png", "public.tiff"].contains(sourceType as String),
+              CGImageSourceGetCount(source) > 0,
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
               let width = (properties[kCGImagePropertyPixelWidth as String] as? NSNumber)?.intValue,
               let height = (properties[kCGImagePropertyPixelHeight as String] as? NSNumber)?.intValue,
@@ -196,7 +200,7 @@ private struct HistoryPicker: View {
                   kCGImageSourceThumbnailMaxPixelSize: 128,
                   kCGImageSourceShouldCacheImmediately: true
               ] as CFDictionary) else { return }
-        thumbnail = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
+        thumbnail = NSImage(cgImage: image, size: NSSize(width: CGFloat(image.width), height: CGFloat(image.height)))
     }
 
     var body: some View {
@@ -285,7 +289,7 @@ private struct HistoryPicker: View {
                     .disabled(selectedClip?.kind != .text)
                 Button("Paste · ↩") { onPaste(false) }
             }
-            .disabled(state.selection.selectedID == nil || state.isBusy || !session.isReady || session.isBusy)
+            .disabled(state.selection.selectedID == nil || state.isBusy || !session.hasCurrentResults || session.isBusy)
             Text("↑ ↓ choose · Esc close. Return uses supported original formats; if automatic paste is unavailable, use Command-V.")
                 .font(.caption2).foregroundStyle(.secondary)
         }

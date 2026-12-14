@@ -147,6 +147,27 @@ final class ClipboardMonitorTests: XCTestCase {
         XCTAssertNil(try monitor.readNewPayload(sourceBundleID: nil, excludedBundleIDs: []))
     }
 
+    func testImageRoundTripAndRevisionGuard() throws {
+        let board = board()
+        defer { board.releaseGlobally() }
+        let monitor = ClipboardMonitor(pasteboard: board)
+        monitor.setRecording(true)
+        let png = try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aL5sAAAAASUVORK5CYII="))
+        let item = NSPasteboardItem()
+        XCTAssertTrue(item.setData(png, forType: .png))
+        board.clearContents()
+        XCTAssertTrue(board.writeObjects([item]))
+        let payload = try XCTUnwrap(try monitor.readNewPayload(sourceBundleID: nil, excludedBundleIDs: []))
+        XCTAssertEqual(payload.kind, .image)
+        let revision = board.changeCount
+        write("synthetic newer clipboard", to: board)
+        XCTAssertFalse(monitor.copyPayload(payload, expectedChangeCount: revision))
+        XCTAssertEqual(board.string(forType: .string), "synthetic newer clipboard")
+        XCTAssertTrue(monitor.copyPayload(payload))
+        XCTAssertEqual(board.data(forType: .png), png)
+        XCTAssertNil(try monitor.readNewPayload(sourceBundleID: nil, excludedBundleIDs: []))
+    }
+
     func testMultipleFileReferencesAndConfidentialItemAreHandledAsOneSnapshot() throws {
         let board = board()
         defer { board.releaseGlobally() }
