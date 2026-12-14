@@ -9,6 +9,8 @@ final class ClipImagePreviewTests: XCTestCase {
         let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil,
             pixelsWide: width, pixelsHigh: height, bitsPerSample: 8, samplesPerPixel: 4,
             hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        let pixels = try XCTUnwrap(bitmap.bitmapData)
+        pixels.initialize(repeating: 0, count: bitmap.bytesPerRow * height)
         bitmap.setColor(.red, atX: 0, y: 0)
         return try XCTUnwrap(bitmap.representation(using: format, properties: [:]))
     }

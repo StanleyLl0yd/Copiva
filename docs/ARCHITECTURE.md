@@ -4,7 +4,7 @@
 
 The SwiftPM executable uses SwiftUI and AppKit for a menu-bar history window. M0 is accepted in issue #2. CopivaMac owns the platform clipboard adapter and observable history session; CopivaCore owns persistence. The native global shortcut and nonactivating keyboard picker use this same session.
 
-## M1 text persistence
+## M1 text persistence and schema 2 migration history
 
 CopivaCore now provides an actor-owned HistoryStore and immutable, Sendable TextClip values. It uses the macOS SDK's SQLite3/FTS5 library, without a third-party Swift package. Platform clipboard adapters and UI will call this boundary; the backend alone is not a functional clipboard manager.
 
@@ -19,11 +19,11 @@ CopivaCore now provides an actor-owned HistoryStore and immutable, Sendable Text
 
 Regression tests use only synthetic contents and real temporary SQLite databases: reopen identity/Unicode/NUL preservation, search literals, retention/FTS consistency, forced transaction failure, future/foreign/corrupt-file and malformed-record preservation, permissions/symlinks, bounds, explicit deletion/clear, concurrent calls and abrupt SQLite-writer termination before/after commit. Crash fixtures use the platform SQLite CLI with a readiness checkpoint and SIGKILL, exercising actual WAL recovery without production test hooks. Native CI is the source of executed results; do not infer real clipboard/UI acceptance from these backend tests.
 
-## Text capture and menu integration
+## M1 text capture and menu integration (expanded in M2 below)
 
 HistorySession opens the app-owned Application Support/Copiva/History directory, loads saved history while paused, and polls only after consent. Recording is off on first launch; enabling it requires an explanatory confirmation. Consent and the recording choice persist separately. Resume takes a fresh change-count baseline, so existing clipboard data is never imported retroactively. One awaited polling loop prevents a backlog of capture tasks. Search replies carry a generation to prevent stale results replacing newer UI state.
 
-ClipboardMonitor reads a single UTF-8 text item, verifies the pasteboard change count after reading, skips file references, and consumes each observed change once. It skips known concealed, transient, auto-generated, 1Password and Copiva-generated type markers. Explicit Copy writes a marked item so it is not recaptured. It never restores an old clipboard over a newer copy. Oversize/empty/invalid text is skipped; output is limited to the core's 256 KiB bound. AppKit's data-provider API may allocate or wait before returning data; the post-read byte limit is not a pre-allocation or hard time guarantee.
+In M1, ClipboardMonitor reads a single UTF-8 text item, verifies the pasteboard change count after reading, skips file references, and consumes each observed change once. It skips known concealed, transient, auto-generated, 1Password and Copiva-generated type markers. Explicit Copy writes a marked item so it is not recaptured. It never restores an old clipboard over a newer copy. Oversize/empty/invalid text is skipped; output is limited to the core's 256 KiB bound. AppKit's data-provider API may allocate or wait before returning data; the post-read byte limit is not a pre-allocation or hard time guarantee.
 
 Excluded bundle IDs are configurable in the menu. Attribution is the foreground app at observation time, not an authoritative producer identity; background producers and rapid focus changes are a platform limitation. An unknown source is skipped when exclusions are configured. Markers/exclusions cannot identify every secret or password manager. No clipboard contents, paths or raw database errors enter diagnostics. Saved text is plaintext local data; no new network or OS permission is requested for capture/copy.
 
@@ -39,11 +39,6 @@ PasteCoordinator separates permission/focus/event access from action policy for 
 
 Automatic paste is conservative: applications that do not expose a writable AX text element use Copy/Command-V. Focus checks and event posting are separate OS operations, not an atomic guarantee, and a destination may ignore an event. The UI reports a paste request, not proof of insertion. AX messaging has a per-call timeout. Secure input, permission changes, app switching, IME composition, Spaces/fullscreen, focus restoration and actual insertion require the real-Mac checklist in docs/MANUAL_TESTING.md; synthetic policy tests and Carbon registration tests do not establish those runtime outcomes.
 
-## Remaining product integration
-
-- Preserve supported original representations, rich text, images and file references through later adapters and managed payload files.
-- Add pinned retention independent of ordinary cleanup, caret positioning and the remaining roadmap gates.
-
 Platform reference: [Apple NSPasteboard.AccessBehavior](https://developer.apple.com/documentation/appkit/nspasteboard/accessbehavior-swift.enum). General-pasteboard programmatic access may ask; private named test pasteboards default to allowing access. Synthetic denial tests substitute the permission query and prove the data provider is not invoked, without changing real OS privacy settings.
 
 ## M2 supported representations (schema 3)
@@ -51,5 +46,11 @@ Platform reference: [Apple NSPasteboard.AccessBehavior](https://developer.apple.
 - A compatible transaction upgrades schema 1 or 2 to schema 3 without rewriting clip IDs, copy times, pin flags or FTS text. Old readers reject the newer schema. Text-only rows use their existing text; other rows store a bounded binary property-list of allowlisted representations plus searchable text or a file-name/image label. No rich document parsing, network retrieval, file access or file-content storage is performed. Payloads are loaded only for a selected action or image preview; normal search returns metadata, not media BLOBs.
 - Supported snapshots are a single plain-text item with optional RTF/HTML and PNG/TIFF, a single image with PNG/TIFF, or a homogeneous set of up to 32 local file URLs. File references preserve order and original URL bytes; no promise fulfillment, remote file URL, bookmark resolution, alias resolution or target-file read. File references may later be unavailable. Rich-only copies without a plain-text representation and unsupported multi-item mixtures are skipped. Supported representations are preserved as bytes, not reconstructed from previews.
 - Each clip is bounded to 8 MiB of representation bytes, plain text to 256 KiB, RTF and HTML to 1 MiB each, file URL to 16 KiB, and the serialized form to 8 MiB + 64 KiB. macOS may materialize provider data before its size can be inspected. Ordinary retention enforces both the configured count and a 256 MiB logical text/payload budget on writes/limit changes; SQLite overhead, WAL and pinned copies are not part of that budget. No pinned row is silently evicted. Disk exhaustion remains a failure case.
-- A new explicit capture consent is required before expanded formats are recorded, even if M1 text-only consent existed. Confidential and self-generated marker checks cover all items before payload reads; the observed clipboard revision is checked around extraction. Copies use original allowlisted bytes or plain text only, and all items receive generated markers. Async selection loading never writes the clipboard if its revision changed, or if the picker was dismissed/reopened. Destination verification and guarded Command-V remain unchanged; unsupported destinations get manual Copy rather than a synthetic paste into an unverified field.
+- A new explicit capture consent is required before expanded formats are recorded, even if M1 text-only consent existed. Confidential and self-generated marker checks cover all items before payload reads; the observed clipboard revision is checked around extraction. Copies use original allowlisted bytes or plain text only, and all items receive generated markers. Async selection loading never writes the clipboard if its revision changed, or if the picker was dismissed/reopened. The final session write also requires the selected clip to remain in the current results. Destination verification and guarded Command-V remain unchanged; unsupported destinations get manual Copy rather than a synthetic paste into an unverified field.
 - The picker offers Return (original), Shift-Return (plain text for text clips), and Command-Return (copy original). Images get a compact selected thumbnail when ImageIO can read dimensions and safely create it (bounded pixel count); file references show names. Receiving apps decide which representations they accept. No manual target-app fidelity claim until physical acceptance.
+
+## Remaining product integration
+
+- M3 caret placement, compact preview improvements, filtering, accessibility and localization.
+- M4 recovery, privacy and resource evaluation, including the tradeoffs of encrypted local storage.
+- Remaining acceptance and release gates are tracked in the roadmap.

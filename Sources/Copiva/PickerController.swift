@@ -101,9 +101,9 @@ final class PickerController: NSObject, NSWindowDelegate {
             guard let payload = await session.loadPayload(selected),
                   isShowing, presentationGeneration == presentation,
                   state.selection.selectedID == selected.id,
-                  session.hasCurrentResults, !session.isBusy else { return }
+                  session.hasCurrentResults, session.clips.contains(selected), !session.isBusy else { return }
             if action == .copy {
-                if session.copy(payload, expectedChangeCount: revision) { dismiss() }
+                if session.copy(payload, for: selected, expectedChangeCount: revision) { dismiss() }
                 return
             }
             let outcome = await paste.paste(
@@ -112,7 +112,7 @@ final class PickerController: NSObject, NSWindowDelegate {
                     guard self.presentationGeneration == presentation,
                           self.session.hasCurrentResults, self.session.clips.contains(selected),
                           !self.session.isBusy,
-                          self.session.copy(payload, plainText: action == .plainText,
+                          self.session.copy(payload, for: selected, plainText: action == .plainText,
                                             expectedChangeCount: revision) else { return nil }
                     return self.session.lastCopyChangeCount
                 })

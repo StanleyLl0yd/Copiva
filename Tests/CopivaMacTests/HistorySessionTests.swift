@@ -98,6 +98,39 @@ final class HistorySessionTests: XCTestCase {
         await session.close()
     }
 
+    func testLoadedPayloadCannotBeCopiedAfterSelectedClipIsEvicted() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("copiva-session-tests-\(UUID().uuidString)")
+        let suite = "copiva-session-tests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let board = NSPasteboard(name: .init(suite))
+        defer {
+            board.releaseGlobally()
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let store = try HistoryStore(directory: directory)
+        let first = try await store.record("synthetic older selection")
+        let second = try await store.record("synthetic retained selection")
+        await store.close()
+        board.clearContents()
+        board.setString("synthetic current clipboard", forType: .string)
+        let session = HistorySession(directory: directory, defaults: defaults, pasteboard: board)
+        await session.open()
+        let loaded = await session.loadPayload(first)
+        let payload = try XCTUnwrap(loaded)
+        let revision = session.clipboardChangeCount
+        await session.changeLimit(1)
+        XCTAssertEqual(session.clips, [second])
+        XCTAssertFalse(session.copy(payload, for: first, expectedChangeCount: revision))
+        XCTAssertNil(session.lastCopyChangeCount)
+        XCTAssertEqual(board.string(forType: .string), "synthetic current clipboard")
+        let copied = await session.copy(second)
+        XCTAssertTrue(copied)
+        XCTAssertEqual(board.string(forType: .string), second.text)
+        await session.close()
+    }
+
     func testPinControlsKeepHistoryAcrossClearAndRestart() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("copiva-session-tests-\(UUID().uuidString)")

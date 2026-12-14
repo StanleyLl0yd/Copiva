@@ -192,10 +192,14 @@ public final class HistorySession {
     }
 
     @discardableResult
-    public func copy(_ payload: ClipPayload, plainText: Bool = false,
+    public func copy(_ payload: ClipPayload, for clip: TextClip, plainText: Bool = false,
                      expectedChangeCount: Int) -> Bool {
         lastCopyChangeCount = nil
-        guard isReady, !Task.isCancelled, monitor.changeCount == expectedChangeCount else {
+        guard hasCurrentResults, clips.contains(clip), !Task.isCancelled else {
+            notice = "Copy cancelled because the selected copy is no longer available."
+            return false
+        }
+        guard monitor.changeCount == expectedChangeCount else {
             notice = "Copy cancelled because the clipboard changed or history is unavailable."
             return false
         }
@@ -214,7 +218,7 @@ public final class HistorySession {
         let revision = clipboardChangeCount
         guard let payload = await loadPayload(clip),
               hasCurrentResults, clips.contains(clip) else { return false }
-        return copy(payload, expectedChangeCount: revision)
+        return copy(payload, for: clip, expectedChangeCount: revision)
     }
 
     public func togglePin(_ clip: TextClip) async {
