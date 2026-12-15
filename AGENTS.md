@@ -88,3 +88,17 @@ Report verified facts with exact relevant commit/PR/check links. Distinguish pla
 - Keep both READMEs focused on the application: its purpose, useful workflows, current capabilities, planned experience and ways to contribute. Use an inviting, conversational and factual tone, with restrained humor where natural, without advertising or commercial claims. The owner's FootClubSim, CopyFix and SeaBattle READMEs are tone/layout references; adapt the presentation to Copiva's actual capabilities.
 - Include useful linked project badges. Keep current availability clear, but put build commands, audit findings, CI/check evidence, milestone acceptance and implementation progress reports in the relevant documentation, issues or release notes.
 - Write idiomatic, conversational Russian and American English rather than translating sentence by sentence. Maintain equivalent facts in both languages. Describe planned features as plans; badges and prose must not imply unimplemented functionality or unverified release guarantees.
+
+### CI/CD Continuity Policy
+
+- Pending, queued, or running GitHub Actions workflows are temporary execution states, not terminal development blockers.
+- Never terminate an otherwise productive development session solely because CI is running.
+- Continue independent high-value implementation, testing, review, or remediation while awaiting CI results.
+- Enable protected auto-merge for eligible, reviewed, and authorized pull requests.
+- Use event-driven workflows for deterministic downstream integration and release steps where appropriate.
+- When no independent work remains, use bounded, resource-efficient waiting where supported by the execution environment.
+- Resume from existing workflow results without restarting completed work.
+- Do not repeatedly poll unchanged workflow states or unnecessarily restart workflows.
+- Preserve all required checks, independent approvals, repository protections, security boundaries, full repository-wide audits, and release acceptance criteria.
+- If execution limits prevent further waiting, persist exact workflow IDs, commit SHAs, PR numbers, pending checks, and the next executable action in the canonical checkpoint.
+- Distinguish temporary CI dependencies from genuine external blockers requiring owner intervention.
