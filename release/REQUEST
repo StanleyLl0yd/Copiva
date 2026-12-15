@@ -1,7 +1,7 @@
 {
   "version": "0.0.2",
   "authorized_by": "StanleyLl0yd",
-  "authorization_date": "2026-11-11",
-  "publication": "actions-artifact",
-  "scope": "Build-only M1 validation under the owner's instruction to continue development. GitHub Release publication is not authorized."
+  "authorization_date": "2026-12-15",
+  "publication": "github-release",
+  "scope": "Owner requested a release to perform physical testing. Publish the M2 Apple Silicon validation release 0.0.2 after all protected release checks. No stable-product acceptance or waiver of M1/M2 physical verification."
 }

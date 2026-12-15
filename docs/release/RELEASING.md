@@ -10,4 +10,4 @@
 
 Release 0.0.1 remains its verified universal artifact. Future versions use `Copiva-X.Y.Z-macos-arm64.zip`, with an explicit arm64-only architecture check.
 
-Prepared 0.0.2 artifacts are for M1 Mac testing. The new request explicitly scopes the continuing development instruction to artifact construction. It does not claim new publication authorization; historical0.0.1 authorization remains in immutable Git history. A prospective release_tag in BUILD-INFO is a naming field, not evidence that a tag/release exists. Metadata and the build output explicitly identify publication authorization.
+Earlier 0.0.2 build-only artifacts were for M1 Mac testing. On 2026-12-15 the owner explicitly requested a release to test the application; the matching request now authorizes publication of the M2 validation release 0.0.2, subject to all release checks. Physical M1/M2 and stable-product acceptance remain separate. A prospective release_tag in BUILD-INFO is a naming field, not evidence that a tag/release exists. Metadata and the build output explicitly identify publication authorization.

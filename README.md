@@ -20,26 +20,26 @@ You copy a link, then a terminal command, then something else. A minute later, y
 
 Copiva is the clipboard history app we're building for Mac. The idea is simple: hit a shortcut, type a few words, find what you copied, and paste it. The picker should open right next to where you're typing.
 
-## What we're building
+## What Copiva does
 
 - **Find something you copied earlier.** A link, a quote, a command — even after you've copied a dozen other things.
 - **Pin the stuff you keep using.** Save an address or a canned reply. Restarting the app or clearing old history should leave your pinned clips alone.
 - **Choose how to paste.** Keep the text's formatting when you want it, or paste plain text when you don't. Your email and your code editor have different needs.
 - **Keep your hands on the keyboard.** Pick your own shortcut, search as you type, choose a clip, and paste.
 
-These features are planned. The [roadmap](docs/ROADMAP.md) has more detail.
+These features are implemented for the 0.0.2 validation release. Real-app acceptance is still pending. Caret positioning and further interface improvements are planned in the [roadmap](docs/ROADMAP.md).
 
 ## Give it a try
 
 **[Download the latest Copiva release](https://github.com/StanleyLl0yd/Copiva/releases/latest)** · [All releases](https://github.com/StanleyLl0yd/Copiva/releases)
 
-Copiva's just getting started. The current release lives in the menu bar: you can launch it, open its menu, and quit. It doesn't save clipboard history yet; search and pasting from history are still to come.
+The 0.0.2 validation release is intended to let you try clipboard history, search, pins and supported text/image/file-reference formats. Check the latest release page for availability. The picker currently opens near the pointer.
 
 You'll need **macOS 26 or later**. We're focusing future releases on Macs with **Apple Silicon**. Check the release notes for installation and signing details.
 
 ## Your clipboard is personal
 
-Shopping lists, work messages, and things you never meant to save all end up on the clipboard. History will stay on your Mac, with settings for how much to keep and which apps to leave out. We also plan to skip items that apps flag as confidential.
+Shopping lists, work messages, and things you never meant to save all end up on the clipboard. History stays on your Mac in local plaintext, with retention settings and app exclusions. Copiva skips recognized confidentiality markers but cannot identify every secret.
 
 You won't need an account or a cloud service to use Copiva. Usage analytics aren't part of the plan either.
 
